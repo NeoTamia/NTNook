@@ -30,7 +30,7 @@ On Windows, use the absolute executable path, for example
 `["mcp", "--cwd", "C:\\src\\shop"]` as arguments. Do not wrap the executable in
 a shell. Native Caddy's TCP Admin API is supported; Unix Admin sockets are Linux-only.
 
-The official Rust SDK (`rmcp` 3.9.0) handles MCP `2026-07-28` discovery and
+The official Rust SDK (`rmcp` 3.13.0) handles MCP `2026-07-28` discovery and
 per-request metadata, plus `2025-11-25` and `2025-06-18` initialization. The wire
 suite uses an independent client and tests all three versions on CI; this is not
 an assertion that every GUI client's configuration format has been tested.
