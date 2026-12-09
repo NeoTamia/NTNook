@@ -14,9 +14,11 @@
     dependencyDashboardApproval: true,
   },
   dependencyDashboardApproval: false,
-  dependencyDashboardLabels: [
-    '📌 dependencies',
-  ],
+  dependencyDashboard: {
+    labels: [
+      '📌 dependencies',
+    ],
+  },
   labels: [
     '📌 dependencies',
   ],
