@@ -143,11 +143,15 @@ impl std::error::Error for Error {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectConfig {
+    #[serde(skip)]
+    pub(crate) provenance: BTreeMap<String, String>,
     pub(crate) worktree: Option<crate::worktree::Setting>,
     format_version: u32,
     pub(crate) name: Option<String>,
-    command: Option<Vec<String>>,
+    pub(crate) command: Option<Vec<String>>,
     tls: Option<bool>,
+    tunnel: Option<TunnelChoice>,
+    ngrok_url: Option<String>,
     tailscale: Option<bool>,
     funnel: Option<bool>,
     lan: Option<bool>,
@@ -163,6 +167,10 @@ pub(crate) struct ProjectConfig {
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
 pub(crate) struct GlobalConfig {
+    #[serde(default)]
+    pub(crate) cloudflare: crate::tunnel::Settings,
+    #[serde(default)]
+    pub(crate) ngrok: crate::ngrok::Settings,
     format_version: u32,
     pub(crate) caddy_admin: String,
     pub(crate) https_server: Option<String>,
@@ -204,6 +212,8 @@ impl GlobalConfig {
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
+            cloudflare: Default::default(),
+            ngrok: Default::default(),
             format_version: FORMAT_VERSION,
             caddy_admin: DEFAULT_CADDY_ADMIN.to_owned(),
             https_server: None,
@@ -218,6 +228,10 @@ impl Default for GlobalConfig {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub(crate) struct ResolvedRunConfig {
+    pub(crate) provenance: BTreeMap<String, String>,
+    pub(crate) tunnel: bool,
+    pub(crate) ngrok: bool,
+    pub(crate) ngrok_url: Option<String>,
     pub(crate) worktree: Option<crate::worktree::Identity>,
     pub(crate) hostname: String,
     pub(crate) command: Vec<OsString>,
@@ -324,6 +338,20 @@ fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<()
 }
 
 fn validate_global(config: &GlobalConfig) -> Result<(), Error> {
+    config
+        .ngrok
+        .validate()
+        .map_err(|reason| Error::InvalidGlobal {
+            field: "ngrok",
+            reason,
+        })?;
+    config
+        .cloudflare
+        .validate()
+        .map_err(|reason| Error::InvalidGlobal {
+            field: "cloudflare",
+            reason,
+        })?;
     #[cfg(windows)]
     if config.caddy_admin.starts_with("unix/") {
         return Err(Error::InvalidGlobal {
@@ -371,6 +399,9 @@ pub(crate) fn resolve_run(
     current_directory: &Path,
     default_bind_address: IpAddr,
 ) -> Result<ResolvedRunConfig, Error> {
+    let mut arguments = arguments.clone();
+    arguments.config = arguments.config.map(|path| current_directory.join(path));
+    let arguments = &arguments;
     let (project, ignored_local_config) = load_project(arguments, current_directory)?;
     let git_root = find_git_root(current_directory);
     let mut resolved = merge_run(
@@ -422,7 +453,13 @@ pub(crate) fn load_project_file(
     let Some(contents) = contents else {
         return Ok(None);
     };
-    let config: ProjectConfig = parse(path, &contents)?;
+    let mut config: ProjectConfig = parse(path, &contents)?;
+    let fields: toml::Table = parse(path, &contents)?;
+    config.provenance = fields
+        .keys()
+        .filter(|key| key.as_str() != "env" && key.as_str() != "format_version")
+        .map(|key| (key.clone(), path.display().to_string()))
+        .collect();
     validate_version(path, config.format_version)?;
     Ok(Some(config))
 }
@@ -437,12 +474,17 @@ pub(crate) fn merge_project(
     let Some(base) = base else {
         return Some(local);
     };
+    let mut provenance = base.provenance.clone();
+    provenance.extend(local.provenance.clone());
     Some(ProjectConfig {
+        provenance,
         format_version: local.format_version,
         name: local.name.or(base.name),
         worktree: local.worktree.or(base.worktree),
         command: local.command.or(base.command),
         tls: local.tls.or(base.tls),
+        ngrok_url: local.ngrok_url.or(base.ngrok_url),
+        tunnel: local.tunnel.or(base.tunnel),
         tailscale: local.tailscale.or(base.tailscale),
         funnel: local.funnel.or(base.funnel),
         lan: local.lan.or(base.lan),
@@ -471,11 +513,14 @@ pub(crate) fn merge_run(
     default_bind_address: IpAddr,
 ) -> Result<ResolvedRunConfig, Error> {
     let project = project.unwrap_or(ProjectConfig {
+        provenance: Default::default(),
         format_version: FORMAT_VERSION,
         name: None,
         worktree: None,
         command: None,
         tls: None,
+        tunnel: None,
+        ngrok_url: None,
         tailscale: None,
         funnel: None,
         lan: None,
@@ -486,6 +531,68 @@ pub(crate) fn merge_run(
         framework: None,
         env: None,
     });
+    let mut provenance = project.provenance.clone();
+    for key in [
+        "name",
+        "command",
+        "tls",
+        "tunnel",
+        "ngrok_url",
+        "tailscale",
+        "funnel",
+        "lan",
+        "worktree",
+        "app_port",
+        "strict_port",
+        "readiness_warn_after_seconds",
+        "run_bind_address",
+        "framework",
+    ] {
+        provenance.entry(key.into()).or_insert_with(|| {
+            if key == "run_bind_address" {
+                "global/default".into()
+            } else if key == "name" {
+                "inferred Git root/directory".into()
+            } else {
+                "default".into()
+            }
+        });
+    }
+    for (key, supplied) in [
+        ("name", arguments.name.is_some()),
+        ("command", !arguments.command.is_empty()),
+        ("tls", arguments.no_tls),
+        ("tunnel", arguments.tunnel.is_some() || arguments.no_tunnel),
+        ("ngrok_url", arguments.ngrok_url.is_some()),
+        (
+            "tailscale",
+            arguments.tailscale || arguments.funnel || arguments.no_tailscale,
+        ),
+        (
+            "funnel",
+            arguments.funnel || arguments.tailscale || arguments.no_tailscale,
+        ),
+        ("lan", arguments.lan || arguments.no_lan),
+        (
+            "worktree",
+            arguments.worktree.is_some() || arguments.no_worktree,
+        ),
+        ("app_port", arguments.app_port.is_some()),
+        ("strict_port", arguments.strict_port),
+        (
+            "readiness_warn_after_seconds",
+            arguments.readiness_warn_after.is_some(),
+        ),
+        ("run_bind_address", arguments.run_bind_address.is_some()),
+        (
+            "framework",
+            arguments.framework.is_some() || arguments.no_framework,
+        ),
+    ] {
+        if supplied {
+            provenance.insert(key.into(), "CLI".into());
+        }
+    }
     let lan = arguments.lan || (!arguments.no_lan && project.lan.unwrap_or(false));
     let hostname = resolve_hostname(
         arguments.name.as_deref(),
@@ -497,11 +604,45 @@ pub(crate) fn merge_run(
         project
             .command
             .map(|values| values.into_iter().map(OsString::from).collect())
-            .or_else(|| arguments.runner.then(Vec::new))
+            .or_else(|| (arguments.runner || arguments.observation).then(Vec::new))
             .ok_or(Error::MissingCommand)?
     } else {
         arguments.command.clone()
     };
+    let choice = if arguments.no_tunnel {
+        TunnelChoice::None
+    } else {
+        match arguments.tunnel.as_deref() {
+            Some("ngrok") => TunnelChoice::Ngrok,
+            Some("cloudflare") => TunnelChoice::Cloudflare,
+            _ => project.tunnel.unwrap_or(TunnelChoice::None),
+        }
+    };
+    let tunnel = choice != TunnelChoice::None;
+    let ngrok = choice == TunnelChoice::Ngrok;
+    let ngrok_url = arguments.ngrok_url.clone().or(project.ngrok_url);
+    if arguments.ngrok_url.is_some() && !ngrok {
+        return Err(Error::InvalidGlobal {
+            field: "ngrok_url",
+            reason: "--ngrok-url requires --tunnel ngrok or tunnel='ngrok'".into(),
+        });
+    }
+    if ngrok && let Some(url) = &ngrok_url {
+        crate::ngrok::validate_url(url).map_err(|reason| Error::InvalidGlobal {
+            field: "ngrok_url",
+            reason,
+        })?;
+    }
+    if !tunnel
+        && command
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("{tunnel_url}"))
+    {
+        return Err(Error::InvalidGlobal {
+            field: "command",
+            reason: "{tunnel_url} requires an enabled tunnel".into(),
+        });
+    }
     let funnel = !arguments.no_tailscale
         && !arguments.tailscale
         && (arguments.funnel || project.funnel.unwrap_or(false));
@@ -522,6 +663,10 @@ pub(crate) fn merge_run(
         None => hostname,
     };
     Ok(ResolvedRunConfig {
+        provenance,
+        tunnel,
+        ngrok,
+        ngrok_url,
         worktree,
         hostname,
         command,
@@ -669,12 +814,13 @@ fn invalid_name<T>(name: &str, reason: &'static str) -> Result<T, Error> {
 }
 
 fn find_git_root(current_directory: &Path) -> Option<PathBuf> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(current_directory)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .ok()?;
+    let output = crate::doctor_io::git_output(
+        Command::new("git")
+            .arg("-C")
+            .arg(current_directory)
+            .args(["rev-parse", "--show-toplevel"]),
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -1431,6 +1577,9 @@ mod tests {
 
     fn project() -> ProjectConfig {
         ProjectConfig {
+            provenance: Default::default(),
+            tunnel: None,
+            ngrok_url: None,
             worktree: None,
             format_version: 1,
             name: Some("project".into()),
@@ -1474,4 +1623,12 @@ mod tests {
         fs::create_dir(&path).unwrap();
         path
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TunnelChoice {
+    None,
+    Cloudflare,
+    Ngrok,
 }

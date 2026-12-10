@@ -39,7 +39,7 @@ This matrix links product requirements to implementation tickets and checks trac
 | `nook update` replaces a GitHub binary after SHA-256 verification; a cached check warns when a newer version exists | post-MVP | `update::tests::*`, `cli_update` tests |
 | Package-manager-neutral JavaScript wrapper reports a missing Nook and preserves arguments, exit codes, and signals | post-MVP | `packages/nook-run/test`; Node 22/24 and npm/pnpm/Yarn/Bun CI jobs |
 | Conservative Vite/Nuxt/Astro CLI alignment (argv on the framework binary only; base env for Bun, Elysia, and undetected commands) | NOOK-62, NOOK-72, NOOK-71, NOOK-67, NOOK-69, NOOK-73, NOOK-68 | `framework::tests::*`; `process::tests::undetected_command_keeps_argv_and_base_environment`; `config::tests::framework_*`; `tests/cli_framework.rs`; `tests/framework_dev_server.rs` |
-| Opt-in private Tailscale Serve: prerequisites before spawn, 443-then-8443 concurrent-safe ports, `NOOK_TAILSCALE_URL`, run/alias lifecycle, crash and down/up recovery, no Funnel, reset, ACL change, or foreign-registration change | NOOK-6, NOOK-37, NOOK-39, NOOK-40, NOOK-42, NOOK-63 | `tailscale::tests::*`, `state::tests::v1_registry_*`, `process::tests::*exposure*`, `cli::tests::*tailscale*`; `tests/tailscale_serve.rs` (fake CLI, Linux and Windows) |
+| Opt-in private Tailscale Serve: prerequisites before spawn, 443-then-8443 concurrent-safe ports, `NOOK_TAILSCALE_URL`, run/alias lifecycle, crash and down/up recovery, no implicit Funnel, reset, ACL change, or foreign-registration change | NOOK-6, NOOK-37, NOOK-39, NOOK-40, NOOK-42, NOOK-63 | `tailscale::tests::*`, `state::tests::v1_registry_*`, `process::tests::*exposure*`, `cli::tests::*tailscale*`; `tests/tailscale_serve.rs` (fake CLI, Linux and Windows) |
 | Version 2 multi-app manifests, member overrides and pre-spawn URL interpolation | NOOK-61, NOOK-70, NOOK-65 | `workspace_config::tests`, `workspace::tests`, `tests/workspace.rs` |
 | Native workspace process groups, prefixed logs, individual leases and group cleanup | NOOK-61, NOOK-66, NOOK-64 | `tests/workspace.rs`; existing single-app process tests |
 | Existing package wrappers join an inherited workspace session without duplicate routes or app launches | NOOK-78 | Session tests and `tests/workspace_runners.mjs` |
@@ -60,7 +60,7 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo build --locked --release
 ```
 
-Integration tests are isolated in temporary directories, use Caddy `2.11.x`, install no CA, and clean up their processes. The MVP release requires every linked MVP ticket to be resolved; Tailscale work remains explicitly post-MVP and pending.
+Integration tests are isolated in temporary directories, use Caddy `2.11.x`, install no CA, and clean up their processes. The MVP release requires every linked MVP ticket to be resolved. Post-MVP Tailscale, workspace runner, and worktree requirements listed above are delivered and covered by their linked checks.
 
 ## Git worktrees (NOOK-74)
 
@@ -76,3 +76,40 @@ Integration tests are isolated in temporary directories, use Caddy `2.11.x`, ins
   The shared config/identity tests run on Windows too; this process/network scenario
   is Unix-only. External tunnel provisioning is outside Nook; Funnel is excluded
   from worktree mode. See `docs/WORKSPACES.md` for the network contract.
+
+## Consumer agent skill
+
+- `skills/nook`: portable consumer workflows, distinct from contribution instructions.
+- `tests/agent_skill_contract.mjs`: copied reference integrity, real CLI/config contracts,
+  and opt-in Linux/Windows Caddy smoke for standalone, native and runner launches.
+- `tests/agent_skills/scenarios.md`: behavioral evaluation rubric; deterministic checks
+  do not imply that live harness evaluations have been performed.
+
+## MCP observation and scoped alias API
+
+- `tests/mcp_protocol.rs`: independent stdio client, protocol versions, closed inputs,
+  output schema validation, read-only registry behavior, worktree identity scopes,
+  stale cursors, bounded lock/cancellation behavior, CLI JSON and real Caddy alias
+  lifecycle preserving foreign routes and owner UUIDs.
+- Existing Caddy/reconciliation tests continue to cover ETag retries, owner markers,
+  atomic registry writes and crash recovery.
+
+## Cloudflare Quick Tunnels
+
+- Configuration/preflight: `tests/cli_tunnel_config.rs`, `tunnel::tests`.
+- Verified Caddy TLS, public Host forwarding, rollback, cancellation, supervisor
+  crash, forced transfer, workspace interpolation and runner ownership:
+  `tests/cloudflare_tunnel.rs` (isolated Linux namespaces, no public traffic).
+- Native connector spawn, paths containing spaces and Job cleanup:
+  `tests/windows_caddy_e2e.rs`, `tests/support/cloudflared_mock.rs`.
+- Opt-in Cloudflare HTTP and Vite WebSocket/HMR proof: `tests/cloudflare_live.py`.
+- User contract and exclusions: `docs/CLOUDFLARE.md`.
+
+## ngrok
+
+- Shared foreground tunnel lifecycle, state format 6, structured endpoint discovery:
+  `ngrok::tests`, `tests/ngrok_tunnel.rs`, existing Cloudflare lifecycle tests.
+- CLI/templates and native Windows process ownership: `tests/cli_tunnel_config.rs`,
+  `tests/windows_caddy_e2e.rs` with `tests/support/ngrok_mock.rs`.
+- Public HTTP, signed webhook, HMR, TLS alias verification and cleanup:
+  opt-in `tests/ngrok_live.py`.

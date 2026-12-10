@@ -352,6 +352,7 @@ fn download_text(url: &str, timeout: Duration) -> Result<String, Error> {
 
 fn http_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .tls_config(crate::platform::tls_config())
         .timeout_global(Some(timeout))
         .user_agent(format!("nook/{CURRENT_VERSION}"))
         .build()
@@ -394,7 +395,16 @@ fn extract_nook(archive: &[u8]) -> Result<Vec<u8>, Error> {
         let mut entry = zip
             .by_index(index)
             .map_err(|error| Error::Archive(error.to_string()))?;
-        if entry.is_file() && Path::new(entry.name()).file_name() == Some(OsStr::new("nook.exe")) {
+        let is_binary = entry.is_file()
+            && Path::new(
+                entry
+                    .name()
+                    .map_err(|error| Error::Archive(error.to_string()))?
+                    .as_ref(),
+            )
+            .file_name()
+                == Some(OsStr::new("nook.exe"));
+        if is_binary {
             return read_limited(&mut entry, ARCHIVE_SIZE_LIMIT)
                 .map_err(|error| Error::Archive(error.to_string()));
         }
@@ -894,6 +904,50 @@ mod tests {
     #[cfg(unix)]
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    #[test]
+    fn https_update_transport_failure_returns_an_error_without_panicking() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        // A local non-TLS peer must produce a normal error, never a missing-provider panic.
+        // Use nonblocking accept so a failed connection cannot strand the fixture.
+        listener.set_nonblocking(true).unwrap();
+        let peer = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if let Ok((stream, _)) = listener.accept() {
+                    drop(stream);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let result = super::download_bytes(
+            &format!("https://{address}/release"),
+            Duration::from_secs(2),
+        );
+        peer.join().unwrap();
+        assert!(matches!(result, Err(super::Error::Network(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn zip_update_extracts_only_the_binary_and_rejects_missing_or_corrupt_archives() {
+        use std::io::{Cursor, Write};
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("README.md", options).unwrap();
+        archive.write_all(b"documentation").unwrap();
+        let missing = archive.finish().unwrap().into_inner();
+        assert!(super::extract_nook(&missing).is_err());
+        assert!(super::extract_nook(b"not a zip").is_err());
+
+        let mut archive = zip::ZipWriter::new_append(Cursor::new(missing)).unwrap();
+        archive.start_file("release/nook.exe", options).unwrap();
+        archive.write_all(b"binary payload").unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        assert_eq!(super::extract_nook(&bytes).unwrap(), b"binary payload");
+    }
 
     #[cfg(windows)]
     #[test]

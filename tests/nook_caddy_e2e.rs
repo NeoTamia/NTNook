@@ -185,6 +185,23 @@ https://localhost:443 {{
     );
     assert_eq!(https_body(&alias_host), "alias-via-nook");
     harness.reload();
+    let before_doctor = fetch_config(&harness);
+    let before_state = fs::read(state_home.join("nook/state.json")).unwrap();
+    let diagnosis = nook(&config_home, &state_home, &["doctor", "--json"]);
+    assert_eq!(diagnosis.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&diagnosis.stdout).unwrap();
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["reason_code"] == "expected_route_absent")
+    );
+    assert_eq!(fetch_config(&harness), before_doctor);
+    assert_eq!(
+        fs::read(state_home.join("nook/state.json")).unwrap(),
+        before_state
+    );
     let list = nook(&config_home, &state_home, &["list"]);
     assert_success(&list);
     assert!(
@@ -194,6 +211,7 @@ https://localhost:443 {{
     );
     assert_eq!(https_body(&alias_host), "alias-via-nook");
     upstream_server.join().unwrap();
+    assert_success(&nook(&config_home, &state_home, &["doctor", "--json"]));
     assert_success(&nook(
         &config_home,
         &state_home,
@@ -557,9 +575,17 @@ fn wait_for_state(state_home: &Path, hostname: &str, expected: &str) {
     let state_path = state_home.join("nook/state.json");
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
-        if fs::read_to_string(&state_path).is_ok_and(|state| {
-            state.contains(hostname) && state.contains(&format!("\"state\": \"{expected}\""))
-        }) {
+        if fs::read(&state_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|registry| {
+                registry["leases"].as_object().is_some_and(|leases| {
+                    leases
+                        .values()
+                        .any(|lease| lease["hostname"] == hostname && lease["state"] == expected)
+                })
+            })
+        {
             return;
         }
         thread::sleep(Duration::from_millis(20));

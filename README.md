@@ -3,6 +3,8 @@
 Nook is a Linux and Windows CLI that exposes local applications under stable `*.localhost`
 domains by configuring an existing Caddy instance.
 
+For coding agents using Nook in their projects, see the [portable skill and installation guide](docs/AGENT_USAGE.md).
+
 ## Requirements and installation
 
 - Linux x86-64 or Windows x86-64;
@@ -335,10 +337,18 @@ an application bind address reachable from the LAN.
 LAN access can be combined with Tailscale Serve (`--tailscale`) or Funnel (`--funnel`).
 `--no-tailscale` only disables Serve and Funnel.
 
+### Temporary Cloudflare URLs
+
+Install `cloudflared` explicitly, then use `nook run --tunnel cloudflare -- vite`.
+The public, ephemeral URL is available as `NOOK_TUNNEL_URL` before the app starts;
+`NOOK_URL` stays local. Quick Tunnels do not support SSE and are limited to 200
+in-flight requests. Workspaces, runners, worktrees and LAN can use this exposure.
+See [Cloudflare setup, lifecycle and limitations](docs/CLOUDFLARE.md).
+
 ### JavaScript package scripts
 
 JavaScript projects can use `@neotamia/nook-run` to provide a package-manager-independent `dev`
-script with an actionable error when the system `nook` executable is missing:
+script with a direct-command fallback when the system `nook` executable is missing:
 
 ```sh
 pnpm add --save-dev @neotamia/nook-run
@@ -359,6 +369,9 @@ The wrapper passes its arguments directly to `nook run`, inherits the terminal a
 forwards interruption signals, and preserves Nook's exit code. It has no dependencies or install
 hooks and never downloads Nook or Caddy. Nook must still be installed separately and available in
 `PATH`. The wrapper requires Node.js 22 or newer and invokes `nook` or `nook.exe` through `PATH`.
+If the executable is missing outside a workspace session, it warns and runs the command
+after `--` directly, without Nook domains or HTTPS. With a workspace session marker, it
+refuses unmanaged fallback. An error from an installed Nook never triggers fallback.
 
 ## Monorepo workspaces
 
@@ -396,6 +409,13 @@ A target can be an integer port or an absolute `http://`/`https://` URL. Credent
 
 By default, the upstream receives its own `Host`. `--preserve-host` retains the requested domain. `X-Forwarded-Host` always retains the `.localhost` hostname.
 
+## Local MCP clients
+
+Run `nook mcp --cwd /absolute/project/path` to expose read-only route lookup and
+diagnostics over stdio. Explicit alias grants can enable persistent alias changes;
+application launch remains `nook run` in your shell. See the [MCP guide](docs/MCP.md)
+for profiles, worktree scopes, client configuration and the versioned JSON contract.
+
 ## Operational commands
 
 ```sh
@@ -410,7 +430,8 @@ nook update --force
 ```
 
 - `list` distinguishes `starting`/`ready` runs from persistent aliases;
-- `status` checks the Admin API, servers, Nook containers, drift, and local CA trust;
+- `status` reconciles managed resources first, then checks the Admin API, servers, Nook containers, remaining drift, and local CA trust;
+- `doctor` inspects without reconciliation, state/cache creation or CA provisioning; use `--json` for agents and `--deep` to explicitly send network probes. See [diagnostics](docs/DIAGNOSTICS.md) for guarantees, checks and exit codes;
 - `stop` gracefully signals the currently managed run's process group (SIGTERM on Unix,
   CTRL_BREAK on Windows);
 - `stop --force` waits up to two seconds, then forcibly terminates the same process tree if it
@@ -833,7 +854,7 @@ persistent aliases, supervised Linux or Windows process trees, and recovery on t
 platform. On Windows, native `caddy.exe` is the primary supported mode; Docker Desktop remains a
 secondary supported mode described in the [Docker guide](docs/DOCKER.md).
 
-Out of scope: a permanent daemon, IPC or a local socket, an implicit shell, modifying the hosts
+Out of scope: a permanent daemon, a network MCP endpoint or local control socket, an implicit shell, modifying the hosts
 file, installing or starting Caddy, automatic CA installation, Docker lifecycle orchestration,
 native macOS support, rewriting framework config files,
 Angular-specific origin allow-lists, and public exposure outside Tailscale Funnel.
@@ -856,3 +877,17 @@ Linux and Windows CI enforce this gate with the toolchain pinned in `rust-toolch
 `v*` tag produces Linux and Windows x86-64 archives, SHA-256 checksums, installers, and GitHub
 attestations before publishing the `ntnook` source package on crates.io. See the
 [traceability matrix](docs/TRACEABILITY.md) and [release notes](RELEASE.md).
+
+## Docker Compose applications
+
+Use `nook compose up` / `nook compose up -d` for explicitly labelled HTTP services,
+and `nook compose down` for ownership-checked teardown that preserves volumes.
+See [the application Compose guide](docs/COMPOSE.md) for labels, dynamic ports,
+worktree isolation, network setup and recovery. This is separate from running
+Caddy itself in Docker.
+
+## ngrok
+
+`nook run --tunnel ngrok -- vite` adds a public URL using an already authenticated
+ngrok CLI. Local Caddy routes remain unchanged. See [ngrok tunnels](docs/NGROK.md)
+for stable domains, workspaces, foreground aliases, security and recovery.

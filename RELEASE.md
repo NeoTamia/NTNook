@@ -1,4 +1,4 @@
-# Nook 0.1.0 — MVP release notes
+# Nook release guide
 
 GitHub Releases provide a static Linux archive and a native Windows archive:
 
@@ -49,12 +49,24 @@ provenance automatically. The automated job uses pnpm for installation, tests, a
 must invoke `npm publish`: npm Trusted Publishing currently exchanges OIDC credentials only for
 the npm CLI's `publish` and `stage publish` commands.
 
+## Next release: local MCP and read-only JSON
+
+- Add `nook mcp` over stdio with read-only route lookup and diagnostics by default.
+- Allow explicitly granted persistent alias hostnames without force or run ownership transfer.
+- Add `nook url` and `--read-only --json` observations; historical commands retain reconciliation.
+- Support MCP 2026-07-28, 2025-11-25 and 2025-06-18 on Linux and Windows.
+- Keep Caddy lifecycle, certificate installation and application launch outside MCP.
+
+See [the MCP guide](docs/MCP.md) for the v1 contract, client setup and recovery behavior.
+
 ## Delivered features
 
 - supervised launch of a local application under a `*.localhost` domain over HTTPS or HTTP;
+- multi-app workspaces, external monorepo runners, and isolated Git worktrees;
 - persistent aliases to a port or HTTP(S) URL;
 - atomic, ownership-aware mutation of routes in an existing Caddy instance;
 - `list`, `status`, `stop`, `prune`, and `update` commands, with recovery after interruption;
+- optional LAN/mDNS, Tailscale Serve, and Tailscale Funnel exposure;
 - static Bash, Zsh, and PowerShell completion generation with `nook completions`;
 - TLS verification for HTTPS upstreams and diagnostics for Caddy's local CA.
 
@@ -67,14 +79,15 @@ the npm CLI's `publish` and `stage publish` commands.
 Native `caddy.exe` over its loopback TCP Admin API is the primary Windows path. Docker Desktop
 with the official image is a supported secondary path.
 
-The reproducible build uses Rust `1.98.0` and `Cargo.lock`. OpenSSL, Python 3, curl with HTTP/2,
+The reproducible build uses the Rust version pinned in `rust-toolchain.toml` and `Cargo.lock`. OpenSSL, Python 3, curl with HTTP/2,
 util-linux, and iproute2 are required only by the Linux integration tests, not by the binary.
 
 ## Out of scope
 
 The binary provides no daemon, IPC or embedded server, implicit shell, hosts-file modification,
-Caddy installation or startup, automatic CA installation, Docker orchestration, LAN/mDNS,
-multiple services, native macOS support, Tailscale Serve/Funnel, or public exposure.
+Caddy installation or startup, automatic CA installation, Docker orchestration, native macOS
+support, worktree creation/removal, agent orchestration, or application data isolation. Funnel is
+not available in worktree mode.
 
 The repository provides a supported official Caddy Compose setup on Linux and tested compatibility with caddy-docker-proxy. `nook ca export` retrieves the public CA without a Caddy executable on the host. See `docs/DOCKER.md`.
 

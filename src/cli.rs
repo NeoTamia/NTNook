@@ -32,18 +32,28 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Create a project configuration in the current directory.
     Init(InitArgs),
+    /// Serve local MCP tools over stdio without implicit reconciliation.
+    Mcp(crate::api::McpArgs),
+    /// Look up a registered or configured local URL.
+    Url(UrlArgs),
     /// Run a command behind a temporary Nook route.
     Run(RunArgs),
+    /// Run explicitly selected HTTP endpoints from a Docker Compose application.
+    Compose(crate::compose::Args),
     /// Manage persistent aliases.
     Alias(AliasArgs),
     /// List managed runs and aliases.
-    List,
-    /// Diagnose Nook and Caddy state.
-    Status,
+    List(ReadArgs),
+    /// Reconcile resources, then report state; --read-only skips reconciliation.
+    Status(ReadArgs),
+    /// Inspect without reconciliation; --deep explicitly sends probe traffic.
+    Doctor(crate::doctor::Args),
     /// Stop a managed run.
     Stop(StopArgs),
     /// Diagnose Tailscale Serve and Funnel exposure.
     Tailscale(TailscaleArgs),
+    /// Manage foreground public tunnel sessions.
+    Tunnel(TunnelArgs),
     /// Remove stale leases and reconcile routes.
     Prune,
     /// Manage Caddy's local certificate authority.
@@ -56,6 +66,28 @@ pub(crate) enum Command {
     Update(UpdateArgs),
 }
 
+#[derive(Debug, Args, Default)]
+pub(crate) struct ReadArgs {
+    #[arg(long)]
+    pub(crate) read_only: bool,
+    #[arg(long, requires = "read_only")]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct UrlArgs {
+    #[command(flatten)]
+    pub(crate) context: crate::api::ContextArgs,
+    #[arg(long, conflicts_with = "app")]
+    pub(crate) hostname: Option<String>,
+    #[arg(long)]
+    pub(crate) app: Option<String>,
+    #[arg(long, value_enum, default_value = "registered")]
+    pub(crate) mode: crate::api::UrlMode,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum CompletionKind {
     Runs,
@@ -64,6 +96,15 @@ pub(crate) enum CompletionKind {
 
 #[derive(Debug, Args)]
 pub(crate) struct InitArgs {
+    /// Publish a public URL through Cloudflare or ngrok (provider limits apply).
+    #[arg(long, value_parser = ["cloudflare", "ngrok"], conflicts_with = "no_tunnel")]
+    pub(crate) tunnel: Option<String>,
+    /// Reserved ngrok HTTPS URL; omitted uses the account dev domain.
+    #[arg(long)]
+    pub(crate) ngrok_url: Option<String>,
+    /// Disable the tunnel configured by the project.
+    #[arg(long)]
+    pub(crate) no_tunnel: bool,
     /// Isolate this Git worktree; optionally choose its DNS label.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "", value_name = "ID", conflicts_with = "no_worktree")]
     pub(crate) worktree: Option<String>,
@@ -206,6 +247,19 @@ pub(crate) struct CaExportArgs {
 
 #[derive(Debug, Clone, Args)]
 pub(crate) struct RunArgs {
+    /// Resolve routing without requiring a child command (internal observation API).
+    #[arg(skip)]
+    pub(crate) observation: bool,
+
+    /// Publish a public URL through Cloudflare or ngrok (provider limits apply).
+    #[arg(long, value_parser = ["cloudflare", "ngrok"], conflicts_with = "no_tunnel")]
+    pub(crate) tunnel: Option<String>,
+    /// Reserved ngrok HTTPS URL; omitted uses the account dev domain.
+    #[arg(long)]
+    pub(crate) ngrok_url: Option<String>,
+    /// Disable the tunnel configured by the project.
+    #[arg(long)]
+    pub(crate) no_tunnel: bool,
     /// Isolate this Git worktree; optionally choose its DNS label.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "", value_name = "ID", conflicts_with = "no_worktree")]
     pub(crate) worktree: Option<String>,
@@ -285,7 +339,7 @@ pub(crate) enum AliasCommand {
     /// Remove a persistent alias.
     Remove(AliasRemoveArgs),
     /// List persistent aliases.
-    List,
+    List(ReadArgs),
 }
 
 #[derive(Debug, Args)]
@@ -330,6 +384,30 @@ pub(crate) enum TailscaleCommand {
 }
 
 #[derive(Debug, Args)]
+pub(crate) struct TunnelArgs {
+    #[command(subcommand)]
+    command: TunnelCommand,
+}
+#[derive(Debug, Subcommand)]
+enum TunnelCommand {
+    /// Temporarily publish an existing alias; keep this command running.
+    Alias {
+        name: String,
+        #[arg(long, value_parser = ["ngrok"], default_value = "ngrok")]
+        provider: String,
+        #[arg(long)]
+        ngrok_url: Option<String>,
+        #[arg(long)]
+        upstream_ca: Option<PathBuf>,
+    },
+    List,
+    /// Stop an alias tunnel by its UUID (runs use nook stop).
+    Stop {
+        id: uuid::Uuid,
+    },
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct StopArgs {
     /// Managed run name to stop.
     pub(crate) name: String,
@@ -340,13 +418,36 @@ pub(crate) struct StopArgs {
 
 pub(crate) fn run() -> crate::Result<i32> {
     let arguments: Vec<_> = std::env::args_os().collect();
+    if arguments.get(1).is_some_and(|arg| arg == "__doctor_probe") {
+        return crate::doctor_io::worker().map(|()| 0).map_err(Into::into);
+    }
     if arguments
         .get(1)
         .is_some_and(|argument| argument == "__complete")
     {
         return completion_query(&arguments);
     }
-    let cli = parse_from(arguments)?;
+    let cli = match parse_from(arguments.clone()) {
+        Ok(cli) => cli,
+        Err(error)
+            if (arguments.get(1).is_some_and(|a| a == "doctor")
+                || (arguments.get(1).is_some_and(|a| a == "--caddy-socket")
+                    && arguments.get(3).is_some_and(|a| a == "doctor"))
+                || (arguments
+                    .get(1)
+                    .is_some_and(|a| a.as_encoded_bytes().starts_with(b"--caddy-socket="))
+                    && arguments.get(2).is_some_and(|a| a == "doctor")))
+                && arguments
+                    .iter()
+                    .take_while(|a| *a != "--")
+                    .any(|a| a == "--json")
+                && error.exit_code() != 0 =>
+        {
+            crate::doctor::usage_error(&mut io::stdout())?;
+            return Ok(2);
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();
     execute(cli, &mut stdout, &mut stderr)
@@ -368,6 +469,24 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         caddy_socket,
         command,
     } = cli;
+    // Observations must precede update notifications and reconciliation.
+    let command = match command {
+        Command::Mcp(args) => return crate::mcp::run(args, caddy_socket),
+        Command::Url(args) => return observation_url(args, caddy_socket, output),
+        Command::List(args) if args.read_only => {
+            return observation_read("nook_list", args, caddy_socket, output);
+        }
+        Command::Status(args) if args.read_only => {
+            return observation_read("nook_status", args, caddy_socket, output);
+        }
+        Command::Alias(AliasArgs {
+            command: AliasCommand::List(args),
+        }) if args.read_only => return observation_read("aliases", args, caddy_socket, output),
+        Command::Doctor(arguments) => {
+            return crate::doctor::execute(arguments, caddy_socket, output);
+        }
+        command => command,
+    };
     // Turbo's strict environment may omit XDG configuration variables. Members
     // use the root's explicit store path and never contact Caddy themselves.
     let command = match command {
@@ -408,6 +527,9 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
     if let Some(socket) = caddy_socket {
         global.caddy_admin = format!("unix/{socket}");
     }
+    if let Command::Compose(arguments) = command {
+        return crate::compose::execute(arguments, &global, output, errors);
+    }
     if !matches!(
         &command,
         Command::Prune | Command::Ca(_) | Command::Tailscale(_) | Command::Run(_)
@@ -422,19 +544,24 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
             command: AliasCommand::Remove(arguments),
         }) => remove_alias_command(arguments, &global, output, errors).map(|()| 0),
         Command::Alias(AliasArgs {
-            command: AliasCommand::List,
+            command: AliasCommand::List(_),
         }) => list_alias_command(output).map(|()| 0),
-        Command::List => list_command(output).map(|()| 0),
-        Command::Status => status_command(&global, output, errors).map(|()| 0),
+        Command::List(_) => list_command(output).map(|()| 0),
+        Command::Status(_) => status_command(&global, output, errors).map(|()| 0),
         Command::Prune => prune_command(&global, output, errors).map(|()| 0),
         Command::Run(arguments) => run_command(arguments, &global, errors),
         Command::Stop(arguments) => stop_command(arguments, output).map(|()| 0),
+        Command::Tunnel(arguments) => tunnel_command(arguments, &global, output),
         Command::Tailscale(TailscaleArgs {
             command: TailscaleCommand::Status,
         }) => tailscale_status_command(output, errors).map(|()| 0),
         Command::Ca(CaArgs {
             command: CaCommand::Export(arguments),
         }) => ca_export_command(arguments, &global, output).map(|()| 0),
+        Command::Mcp(_) | Command::Url(_) | Command::Doctor(_) => {
+            unreachable!("observations handled before reconciliation")
+        }
+        Command::Compose(_) => unreachable!("compose handled above"),
         Command::Config(_) => unreachable!("configuration commands return before loading Caddy"),
         Command::Init(_) | Command::Completions(_) | Command::Update(_) => {
             unreachable!("commands handled before global configuration return above")
@@ -582,6 +709,23 @@ fn project_config_template(arguments: &InitArgs, directory: &Path) -> crate::Res
     contents.push_str(
         "\n# Align Vite/Nuxt/Astro when the command is that CLI. Use \"none\" to disable.\n",
     );
+    if let Some(url) = &arguments.ngrok_url {
+        crate::ngrok::validate_url(url).map_err(io::Error::other)?;
+        if arguments.tunnel.as_deref() != Some("ngrok") {
+            return Err(io::Error::other("--ngrok-url requires --tunnel ngrok").into());
+        }
+        contents.push_str(&format!("ngrok_url = {}\n", toml_string(url)));
+    }
+    if arguments.tunnel.is_some() || arguments.no_tunnel {
+        contents.push_str(&format!(
+            "tunnel = {}\n",
+            toml_string(if arguments.no_tunnel {
+                "none"
+            } else {
+                arguments.tunnel.as_deref().unwrap_or("none")
+            })
+        ));
+    }
     match arguments.framework.as_deref() {
         Some(framework) => contents.push_str(&format!("framework = {}\n", toml_string(framework))),
         None => contents.push_str("# framework = \"vite\"\n"),
@@ -593,6 +737,8 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
     if arguments.local {
         if !arguments.command.is_empty()
             || arguments.no_tls
+            || arguments.tunnel.is_some()
+            || arguments.no_tunnel
             || arguments.lan
             || arguments.no_lan
             || arguments.app_port.is_some()
@@ -647,6 +793,23 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
         worktree_config_template(arguments)?,
         toml::Value::Array(command)
     );
+    if let Some(url) = &arguments.ngrok_url {
+        crate::ngrok::validate_url(url).map_err(io::Error::other)?;
+        if arguments.tunnel.as_deref() != Some("ngrok") {
+            return Err(io::Error::other("--ngrok-url requires --tunnel ngrok").into());
+        }
+        contents.push_str(&format!("ngrok_url = {}\n", toml_string(url)));
+    }
+    if arguments.tunnel.is_some() || arguments.no_tunnel {
+        contents.push_str(&format!(
+            "tunnel = {}\n",
+            toml_string(if arguments.no_tunnel {
+                "none"
+            } else {
+                arguments.tunnel.as_deref().unwrap_or("none")
+            })
+        ));
+    }
     if arguments.no_tls {
         contents.push_str("tls = false\n");
     }
@@ -989,7 +1152,7 @@ _nook_dynamic() {
     fi
 
     case "$subcommand" in
-        init|run|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
+        init|run|compose|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
         *)
             if (( COMP_CWORD == command_index + 1 )); then
                 _nook_dynamic_word run "$current"
@@ -1151,7 +1314,7 @@ _nook_dynamic() {
     fi
 
     case "$subcommand" in
-        init|run|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
+        init|run|compose|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
         *)
             (( CURRENT == command_index + 1 )) && _nook_dynamic_word run "$current"
             ;;
@@ -1240,7 +1403,7 @@ const POWERSHELL_DYNAMIC_COMPLETION: &str = r#"
                 $dynamicKind = 'aliases'
             }
         } elseif ($subcommand -notin @(
-            'init', 'run', 'list', 'status', 'prune', 'tailscale', 'ca', 'config',
+            'init', 'run', 'compose', 'list', 'status', 'prune', 'tailscale', 'ca', 'config',
             'completions', 'update', 'help'
         ) -and $currentIndex -eq $commandIndex + 1 -and
             'run'.StartsWith($wordToComplete)) {
@@ -1460,6 +1623,13 @@ fn run_command(
     }
     let config =
         crate::config::resolve_run(&arguments, &current_directory, global.run_bind_address)?;
+    if config.tunnel {
+        if config.ngrok {
+            crate::ngrok::preflight()?;
+        } else {
+            crate::tunnel::preflight()?;
+        }
+    }
     reconcile_before_command(global, errors)?;
     if let Some(path) = &config.ignored_local_config {
         writeln!(
@@ -1477,85 +1647,96 @@ fn run_command(
         crate::tailscale::reachable_bind_address(config.bind_address)?;
         client.require_ready()?;
     }
-    with_caddy_routes(global, config.tls, !config.tls || config.lan, |routes| {
-        if config.lan {
-            routes.require_lan_listener()?;
-        }
-        let mut exposure = tailscale.as_ref().map(crate::tailscale::ServeExposure::new);
-        let mut running = match &mut exposure {
-            Some(exposure) => crate::process::start_exposed_run(&config, &store, routes, exposure)?,
-            None => crate::process::start_run(&config, &store, routes)?,
-        };
-        let registration = exposure.and_then(|exposure| exposure.registration);
-        let scheme = if config.tls { "https" } else { "http" };
-        if config.funnel {
+    with_caddy_routes(
+        global,
+        config.tls || (config.tunnel && !config.ngrok),
+        !config.tls || config.lan,
+        |routes| {
+            if config.lan {
+                routes.require_lan_listener()?;
+            }
+            let mut exposure = tailscale.as_ref().map(crate::tailscale::ServeExposure::new);
+            let mut running = match &mut exposure {
+                Some(exposure) => {
+                    crate::process::start_exposed_run(&config, &store, routes, exposure)?
+                }
+                None => crate::process::start_run(&config, &store, routes)?,
+            };
+            let registration = exposure.and_then(|exposure| exposure.registration);
+            let scheme = if config.tls { "https" } else { "http" };
+            if config.funnel {
+                writeln!(
+                    errors,
+                    "nook: exposure=public (Tailscale Funnel; accessible from the internet)"
+                )?;
+            }
+            let tailscale_url = registration
+                .as_ref()
+                .map(|registration| format!(" tailscale_url={}", registration.url))
+                .unwrap_or_default();
             writeln!(
                 errors,
-                "nook: exposure=public (Tailscale Funnel; accessible from the internet)"
+                "nook: domain={} url={scheme}://{} port={}{tailscale_url}",
+                running.hostname, running.hostname, running.port
             )?;
-        }
-        let tailscale_url = registration
-            .as_ref()
-            .map(|registration| format!(" tailscale_url={}", registration.url))
-            .unwrap_or_default();
-        writeln!(
-            errors,
-            "nook: domain={} url={scheme}://{} port={}{tailscale_url}",
-            running.hostname, running.hostname, running.port
-        )?;
-        if config.lan {
-            writeln!(
-                errors,
-                "nook: lan_url=http://{}",
-                crate::lan::hostname(&running.hostname)
-            )?;
-            match crate::lan::addresses() {
-                Ok(addresses) if !addresses.is_empty() => {
-                    for address in addresses {
-                        if config.bind_address == std::net::IpAddr::V4(address)
-                            || config.bind_address == std::net::Ipv4Addr::UNSPECIFIED
-                        {
-                            writeln!(errors, "nook: lan_ip_url=http://{address}:{}", running.port)?;
+            if config.lan {
+                writeln!(
+                    errors,
+                    "nook: lan_url=http://{}",
+                    crate::lan::hostname(&running.hostname)
+                )?;
+                match crate::lan::addresses() {
+                    Ok(addresses) if !addresses.is_empty() => {
+                        for address in addresses {
+                            if config.bind_address == std::net::IpAddr::V4(address)
+                                || config.bind_address == std::net::Ipv4Addr::UNSPECIFIED
+                            {
+                                writeln!(
+                                    errors,
+                                    "nook: lan_ip_url=http://{address}:{}",
+                                    running.port
+                                )?;
+                            }
                         }
                     }
+                    Ok(_) => writeln!(
+                        errors,
+                        "warning: no LAN IPv4 address found; connect to a network to use --lan"
+                    )?,
+                    Err(error) => writeln!(errors, "warning: cannot list LAN addresses: {error}")?,
                 }
-                Ok(_) => writeln!(
-                    errors,
-                    "warning: no LAN IPv4 address found; connect to a network to use --lan"
-                )?,
-                Err(error) => writeln!(errors, "warning: cannot list LAN addresses: {error}")?,
             }
-        }
-        if let Some(warning) = &running.warning {
-            writeln!(errors, "warning: {warning}")?;
-        }
-        for warning in registration
-            .iter()
-            .flat_map(|registration| &registration.warnings)
-        {
-            writeln!(errors, "warning: {warning}")?;
-        }
-        // Registration happens before displaced owners leave the registry.
-        // Withdraw their Serve registrations once the replacement is recorded.
-        if config.force {
-            for warning in converge_tailscale_now(&store) {
+            if let Some(warning) = &running.warning {
                 writeln!(errors, "warning: {warning}")?;
             }
-        }
-        let _ready = running.wait_for_readiness(&store, |warning| {
-            let _ = writeln!(errors, "warning: {warning}");
-        })?;
-        let outcome = running.finish(&store, routes)?;
-        for warning in outcome.warnings {
-            writeln!(errors, "warning: {warning}")?;
-        }
-        if registration.is_some() {
-            for warning in converge_tailscale_now(&store) {
+            for warning in registration
+                .iter()
+                .flat_map(|registration| &registration.warnings)
+            {
                 writeln!(errors, "warning: {warning}")?;
             }
-        }
-        Ok(outcome.exit_code)
-    })
+            // Registration happens before displaced owners leave the registry.
+            // Withdraw their Serve registrations once the replacement is recorded.
+            if config.force {
+                for warning in converge_tailscale_now(&store) {
+                    writeln!(errors, "warning: {warning}")?;
+                }
+            }
+            let _ready = running.wait_for_readiness(&store, |warning| {
+                let _ = writeln!(errors, "warning: {warning}");
+            })?;
+            let outcome = running.finish(&store, routes)?;
+            for warning in outcome.warnings {
+                writeln!(errors, "warning: {warning}")?;
+            }
+            if registration.is_some() {
+                for warning in converge_tailscale_now(&store) {
+                    writeln!(errors, "warning: {warning}")?;
+                }
+            }
+            Ok(outcome.exit_code)
+        },
+    )
 }
 
 fn run_workspace_command(
@@ -1565,8 +1746,43 @@ fn run_workspace_command(
     global: &crate::config::GlobalConfig,
     errors: &mut impl Write,
 ) -> crate::Result<i32> {
+    let selected: Vec<_> = workspace
+        .apps
+        .iter()
+        .filter(|app| only.is_none_or(|id| id == app.id))
+        .collect();
+    let ngrok: Vec<_> = selected.iter().filter(|app| app.config.ngrok).collect();
+    if ngrok.len() > 1 && ngrok.iter().any(|app| app.config.ngrok_url.is_none()) {
+        return Err(io::Error::other("multiple ngrok apps require distinct explicit ngrok_url values; use --only for the account dev domain").into());
+    }
+    let urls: BTreeSet<_> = ngrok
+        .iter()
+        .filter_map(|app| app.config.ngrok_url.as_ref())
+        .collect();
+    if urls.len()
+        != ngrok
+            .iter()
+            .filter(|app| app.config.ngrok_url.is_some())
+            .count()
+    {
+        return Err(
+            io::Error::other("ngrok apps must have distinct URLs (pooling is disabled)").into(),
+        );
+    }
+    if !ngrok.is_empty() {
+        crate::ngrok::preflight()?;
+    }
+    if selected
+        .iter()
+        .any(|app| app.config.tunnel && !app.config.ngrok)
+    {
+        crate::tunnel::preflight()?;
+    }
     let prepared = crate::workspace::prepare(workspace, only)?;
-    let https = prepared.apps.iter().any(|app| app.app.config.tls);
+    let https = prepared
+        .apps
+        .iter()
+        .any(|app| app.app.config.tls || (app.app.config.tunnel && !app.app.config.ngrok));
     let http = prepared
         .apps
         .iter()
@@ -1638,6 +1854,35 @@ fn run_workspace_command(
 fn stop_command(arguments: StopArgs, output: &mut impl Write) -> crate::Result<()> {
     let hostname = crate::config::normalize_hostname(&arguments.name)?;
     let store = state_store()?;
+    let cancelled = store.mutate(|registry| {
+        let mut cancelled = false;
+        for entry in registry
+            .preparing
+            .values_mut()
+            .filter(|entry| entry.hostname == hostname)
+        {
+            entry.cancelled = true;
+            cancelled = true;
+        }
+        for entry in registry
+            .tunnels
+            .values_mut()
+            .filter(|entry| entry.hostname == hostname)
+        {
+            entry.phase = crate::tunnel::Phase::Stopping;
+        }
+        Ok(cancelled)
+    })?;
+    if cancelled
+        && !store
+            .load()?
+            .leases
+            .values()
+            .any(|lease| lease.hostname == hostname)
+    {
+        writeln!(output, "cancelled startup of {hostname}")?;
+        return Ok(());
+    }
     let mut system = crate::process::NativeStopSystem;
     let signal = crate::process::stop_managed(&store, &hostname, arguments.force, &mut system)?;
     let signal_name = match signal {
@@ -1733,6 +1978,9 @@ fn remove_alias_command(
 ) -> crate::Result<()> {
     let hostname = crate::config::normalize_hostname(&arguments.name)?;
     let store = crate::state::Store::new(crate::state::state_path()?);
+    if crate::compose::claims(&store.load()?, &hostname) {
+        return Err(io::Error::other("hostname belongs to Compose; use nook compose down").into());
+    }
     let aliases = crate::reconcile::list_aliases(&store)?;
     let Some(alias) = aliases.iter().find(|alias| alias.hostname == hostname) else {
         writeln!(output, "alias {hostname} is not configured")?;
@@ -1767,6 +2015,7 @@ fn write_registry_list(
     registry: &crate::state::Registry,
     output: &mut impl Write,
 ) -> crate::Result<()> {
+    write_tunnels(registry, output)?;
     let mut leases: Vec<_> = registry.leases.values().collect();
     leases.sort_by(|left, right| left.hostname.cmp(&right.hostname));
     for lease in leases {
@@ -1780,6 +2029,7 @@ fn write_registry_list(
         }
         write_tailscale_columns(registry, lease.id, &lease.hostname, lease.tls, output)?;
     }
+    crate::compose::write_status(registry, output)?;
     for alias in registry.aliases.values() {
         write!(
             output,
@@ -1898,10 +2148,12 @@ fn status_command(
     errors: &mut impl Write,
 ) -> crate::Result<()> {
     let registry = state_store()?.load()?;
+    write_tunnels(&registry, output)?;
     let client = crate::caddy::Client::new(&global.caddy_admin)?;
     let config = client.fetch_config()?;
     let selection = available_servers(global, &config)?;
     let inspection = crate::caddy::inspect_managed(&config, &selection)?;
+    crate::compose::write_status(&registry, output)?;
     writeln!(output, "caddy\tok")?;
     writeln!(output, "run_bind_address\t{}", global.run_bind_address)?;
     writeln!(
@@ -1980,6 +2232,9 @@ fn prune_command(
     errors: &mut impl Write,
 ) -> crate::Result<()> {
     let store = state_store()?;
+    for warning in crate::tunnel::revoke_orphans(&store)? {
+        writeln!(errors, "warning: {warning}")?;
+    }
     let operations = store.lock_operations()?;
     let registry = store.load()?;
     let client = crate::caddy::Client::new(&global.caddy_admin)?;
@@ -2033,6 +2288,9 @@ fn reconcile_before_command(
     errors: &mut impl Write,
 ) -> crate::Result<()> {
     let store = state_store()?;
+    for warning in crate::tunnel::revoke_orphans(&store)? {
+        writeln!(errors, "warning: {warning}")?;
+    }
     let operations = store.lock_operations()?;
     let registry = store.load()?;
     let client = crate::caddy::Client::new(&global.caddy_admin)?;
@@ -2123,7 +2381,11 @@ fn reconcile_and_record(
         .try_into()
         .unwrap_or(u64::MAX);
     Ok(store.mutate(|registry| {
-        let report = crate::reconcile::reconcile(registry, routes, crate::process::lease_liveness);
+        let mut report =
+            crate::reconcile::reconcile(registry, routes, crate::process::lease_liveness);
+        report
+            .warnings
+            .extend(crate::tunnel::reconcile(registry, store, routes));
         registry.selected_servers.https = selection.https.clone();
         registry.selected_servers.http = selection.http.clone();
         registry.last_synchronized_at_unix_ms = Some(synchronized_at);
@@ -2191,6 +2453,25 @@ fn expected_routes(
                 .map(|lease| (lease.id, lease.hostname.clone(), lease.tls)),
         )
         .collect();
+    for project in registry.compose_projects.values() {
+        for endpoint in project.routes.values() {
+            routes.insert((
+                endpoint.alias.id,
+                endpoint.alias.hostname.clone(),
+                endpoint.alias.tls,
+            ));
+        }
+    }
+    for entry in registry
+        .tunnels
+        .values()
+        .filter(|e| e.provider == "cloudflare")
+    {
+        routes.insert((entry.id, entry.route().hostname, true));
+    }
+    for (id, entry) in &registry.preparing {
+        routes.insert((*id, entry.hostname.clone(), entry.tls));
+    }
     for lease in registry.leases.values().filter(|lease| lease.lan) {
         routes.insert((lease.id, crate::lan::hostname(&lease.hostname), false));
     }
@@ -2201,7 +2482,16 @@ fn drift_messages(
     registry: &crate::state::Registry,
     inspection: &crate::caddy::ManagedInspection,
 ) -> Vec<String> {
-    let expected = expected_routes(registry);
+    let mut expected = expected_routes(registry);
+    for project in registry.compose_projects.values() {
+        for endpoint in project.routes.values().filter(|e| !e.active) {
+            expected.remove(&(
+                endpoint.alias.id,
+                endpoint.alias.hostname.clone(),
+                endpoint.alias.tls,
+            ));
+        }
+    }
     let observed: std::collections::BTreeSet<_> = inspection
         .routes
         .iter()
@@ -2221,7 +2511,7 @@ fn drift_messages(
     messages
 }
 
-fn with_caddy_routes<T>(
+pub(crate) fn with_caddy_routes<T>(
     global: &crate::config::GlobalConfig,
     need_https: bool,
     need_http: bool,
@@ -2286,8 +2576,11 @@ fn normalize_shortcuts(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsS
 
 fn is_command(value: &OsStr) -> bool {
     [
+        "mcp",
+        "url",
         "init",
         "run",
+        "compose",
         "alias",
         "list",
         "status",
@@ -2311,6 +2604,211 @@ fn is_alias_command(value: &OsStr) -> bool {
 
 fn looks_like_option(value: &OsStr) -> bool {
     value.as_encoded_bytes().starts_with(b"-")
+}
+
+fn observation_read(
+    name: &str,
+    args: ReadArgs,
+    socket: Option<String>,
+    output: &mut impl Write,
+) -> crate::Result<i32> {
+    let context = crate::api::Context::new(
+        Default::default(),
+        crate::api::Scope::User,
+        false,
+        Default::default(),
+        socket,
+    )?;
+    let request = if name == "nook_status" {
+        crate::mcp::Request::Status(crate::api::StatusInput {
+            detail: crate::api::Detail::Full,
+            timeout_ms: None,
+        })
+    } else {
+        crate::mcp::Request::List(crate::api::ListInput {
+            kind: if name == "aliases" {
+                crate::api::Kind::Alias
+            } else {
+                crate::api::Kind::All
+            },
+            ..Default::default()
+        })
+    };
+    let budget = crate::operation::Budget::new(15000, Default::default());
+    let value = request.execute(&context, &budget);
+    if args.json {
+        writeln!(output, "{}", value)?;
+    } else {
+        writeln!(output, "{}", serde_json::to_string_pretty(&value).unwrap())?;
+    }
+    Ok(i32::from(
+        value["ok"] != true || value["data"]["health"] == "error",
+    ))
+}
+fn observation_url(
+    args: UrlArgs,
+    socket: Option<String>,
+    output: &mut impl Write,
+) -> crate::Result<i32> {
+    let input = serde_json::json!({ "hostname": args.hostname, "app": args.app, "mode": if args.mode == crate::api::UrlMode::Configured { "configured" } else { "registered" } });
+    let request = crate::mcp::Request::parse("nook_url", input)
+        .map_err(|e| clap::Error::raw(clap::error::ErrorKind::ValueValidation, e.message))?;
+    let context = crate::api::Context::new(
+        args.context,
+        crate::api::Scope::Context,
+        false,
+        Default::default(),
+        socket,
+    )?;
+    let budget = crate::operation::Budget::new(5000, Default::default());
+    let value = request.execute(&context, &budget);
+    if args.json {
+        writeln!(output, "{}", value)?;
+    } else if let Some(url) = value["data"]["url"].as_str() {
+        writeln!(output, "{url}")?;
+    } else {
+        return Err(io::Error::other(
+            value["error"]["message"]
+                .as_str()
+                .unwrap_or("URL lookup failed"),
+        )
+        .into());
+    }
+    Ok(i32::from(value["ok"] != true))
+}
+
+fn tunnel_command(
+    arguments: TunnelArgs,
+    global: &crate::config::GlobalConfig,
+    output: &mut impl Write,
+) -> crate::Result<i32> {
+    let store = state_store()?;
+    match arguments.command {
+        TunnelCommand::List => {
+            write_tunnels(&store.load()?, output)?;
+            Ok(0)
+        }
+        TunnelCommand::Stop { id } => {
+            let _guard = store.lock_operations()?;
+            let child = store.mutate(|registry| {
+                let entry =
+                    registry
+                        .tunnels
+                        .get_mut(&id)
+                        .ok_or_else(|| crate::state::Error::Io {
+                            path: store.path().to_owned(),
+                            source: io::Error::other("unknown tunnel ID"),
+                        })?;
+                if !entry.alias {
+                    return Err(crate::state::Error::Io {
+                        path: store.path().to_owned(),
+                        source: io::Error::other(
+                            "run tunnels stop with their application; use nook stop",
+                        ),
+                    });
+                }
+                entry.phase = crate::tunnel::Phase::Stopping;
+                Ok(entry.child.clone())
+            })?;
+            if let Some(child) = child {
+                crate::process::kill_owned_lease(&child).map_err(io::Error::other)?;
+            }
+            Ok(0)
+        }
+        TunnelCommand::Alias {
+            name,
+            ngrok_url,
+            upstream_ca,
+            ..
+        } => {
+            crate::ngrok::preflight()?;
+            let hostname = crate::config::normalize_hostname(&name)?;
+            let alias = store
+                .load()?
+                .aliases
+                .get(&hostname)
+                .cloned()
+                .ok_or_else(|| io::Error::other("unknown alias"))?;
+            let config = crate::config::ResolvedRunConfig {
+                provenance: Default::default(),
+                tunnel: true,
+                ngrok: true,
+                ngrok_url,
+                worktree: None,
+                hostname,
+                command: Vec::new(),
+                tls: alias.tls,
+                tailscale: false,
+                funnel: false,
+                lan: false,
+                app_port: None,
+                strict_port: false,
+                force: false,
+                readiness_warn_after_seconds: 30,
+                bind_address: "127.0.0.1".parse().expect("loopback"),
+                ignored_local_config: None,
+                framework: crate::framework::FrameworkChoice::Disabled,
+            };
+            with_caddy_routes(global, alias.tls, !alias.tls, |routes| {
+                let (mut tunnel, _) = crate::ngrok::start(
+                    &config,
+                    alias.id,
+                    &alias.target,
+                    &store,
+                    routes,
+                    Some(crate::ngrok::AliasOptions {
+                        preserve_host: alias.preserve_host,
+                        ca: upstream_ca.as_deref(),
+                    }),
+                )?;
+                let mut signals =
+                    crate::process::ForwardedSignals::new().map_err(io::Error::other)?;
+                let mut code = 0;
+                loop {
+                    if !signals.pending().is_empty() {
+                        break;
+                    }
+                    tunnel.poll();
+                    let registry = store.load()?;
+                    let Some(entry) = registry.tunnels.get(&tunnel.id) else {
+                        break;
+                    };
+                    if entry.phase == crate::tunnel::Phase::Stopping {
+                        break;
+                    }
+                    if entry.phase == crate::tunnel::Phase::Failed {
+                        code = 1;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                tunnel.stop();
+                let _guard = store.lock_operations()?;
+                store.mutate(|registry| {
+                    for warning in crate::tunnel::reconcile(registry, &store, routes) {
+                        eprintln!("warning: {warning}");
+                    }
+                    Ok(())
+                })?;
+                Ok(code)
+            })
+        }
+    }
+}
+
+fn write_tunnels(registry: &crate::state::Registry, output: &mut impl Write) -> crate::Result<()> {
+    for entry in registry.tunnels.values() {
+        writeln!(
+            output,
+            "tunnel\t{}\t{:?}\t{}\t{}\t{}",
+            entry.provider,
+            entry.phase,
+            entry.hostname,
+            entry.url.as_deref().unwrap_or("pending"),
+            entry.id
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2691,7 +3189,7 @@ mod tests {
         ] {
             let cli = parse(arguments);
             assert_eq!(cli.caddy_socket.as_deref(), Some("/run/caddy/admin.socket"));
-            assert!(matches!(cli.command, Command::Status));
+            assert!(matches!(cli.command, Command::Status(_)));
         }
 
         assert!(try_parse(&["config", "show", "--caddy-socket", "/tmp/caddy.sock"]).is_err());

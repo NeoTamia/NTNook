@@ -1,15 +1,24 @@
 #![deny(unsafe_code)]
 
+mod api;
 mod caddy;
 mod cli;
+mod compose;
+mod compose_config;
 mod config;
+mod doctor;
+mod doctor_io;
 mod framework;
 mod lan;
+mod mcp;
+mod ngrok;
+mod operation;
 mod platform;
 mod process;
 mod reconcile;
 mod state;
 mod tailscale;
+mod tunnel;
 mod update;
 mod workspace;
 mod workspace_config;

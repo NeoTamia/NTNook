@@ -42,6 +42,7 @@ resolves environment references:
 | Reference | Value |
 | --- | --- |
 | `${api.url}` | Public route, for example `https://api.shop.localhost` |
+| `${api.tunnel_url}` | Public Cloudflare URL (requires `tunnel = "cloudflare"` on that app) |
 | `${api.lan_url}` | LAN route, for example `http://api.shop.local` (requires LAN on that app) |
 | `${api.upstream}` | Actual application address, for example `http://127.0.0.1:41001` |
 | `${api.host}` | Application bind IP, for example `127.0.0.1` |
@@ -311,7 +312,8 @@ Each fixture has two HTTP apps using the repository's JavaScript wrapper and one
 non-HTTP watcher. The Bun runtime and real Vite server variants share the same
 contract assertions.
 
-The gate verifies routes and leases before the single root command starts,
+The gate verifies routes before the single root command starts and leases before
+member applications start (the runner PID is recorded after spawning it),
 distinct app environments/cwds/domains/ports, session forwarding to wrappers and
 removal from servers, native filtering, normal shutdown, standalone wrapper use,
 native member-error
@@ -424,3 +426,26 @@ and application files. The worktree integration test starts two real linked
 worktrees concurrently through Caddy in native and runner modes, checks local/LAN
 routing and sibling URLs, rejects collisions, and verifies SIGKILL + prune leaves
 the other worktree serving.
+
+## Read-only diagnostics
+
+Use `nook doctor --json` to inspect configuration and ownership without reconciling
+resources. `--deep` explicitly enables active network probes; local reachability
+does not prove container, LAN or external tunnel reachability. See the
+[diagnostic guide](DIAGNOSTICS.md). `status` still reconciles before reporting.
+## Cloudflare Quick Tunnels
+
+Set `tunnel = "cloudflare"` on individual `[[apps]]` entries, or use
+`nook run --tunnel cloudflare` to expose all selected apps. All tunnel URLs are
+resolved before apps or the root runner start. `${api.tunnel_url}` can therefore
+be used in another app's environment. Each child also receives its own
+`NOOK_TUNNEL_URL`; joining wrappers must not override exposure options.
+Worktrees remain isolated. These are public, ephemeral URLs, without SSE support.
+See [the Cloudflare guide](CLOUDFLARE.md) for prerequisites and recovery.
+
+### ngrok
+
+Use `tunnel = "ngrok"` per app and `${api.tunnel_url}` for public references.
+Multiple selected ngrok apps require distinct explicit `ngrok_url` values.
+The root owns the agents in native and runner mode; members inherit URLs.
+See [ngrok tunnels](NGROK.md).

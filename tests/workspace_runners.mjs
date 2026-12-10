@@ -1,5 +1,5 @@
 // Explicit integration gate: build nook, install the pinned test runners, then run:
-// npm install --prefix target/workspace-runner-tools --no-audit --no-fund turbo@2.11.10 lerna@10.1.1 pnpm@12.15.0 bun@1.4.4 vite-plus@1.4.0 nx@24.0.0 @moonrepo/cli@2.6.2 @yarnpkg/cli-dist@4.18.1
+// npm install --prefix target/workspace-runner-tools --no-audit --no-fund turbo@2.11.10 lerna@10.1.1 pnpm@12.18.0 bun@1.4.4 vite-plus@1.4.0 nx@24.0.0 @moonrepo/cli@2.6.2 @yarnpkg/cli-dist@4.18.1
 // node --test tests/workspace_runners.mjs
 // Requires Node 24.15+, Caddy 2.11.x (no CA installation).
 import assert from "node:assert/strict";
@@ -135,6 +135,7 @@ function adminConfig(url, host) {
 }
 
 const serverInfoSource = `
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 const id = path.basename(process.cwd());
@@ -142,6 +143,11 @@ const info = {id, pid:process.pid, cwd:process.cwd(), port:process.env.PORT,
   host:process.env.HOST, url:process.env.NOOK_URL, api:process.env.API_UPSTREAM,
   label:process.env.APP_LABEL, dotenv:process.env.NOOK_TEST_DOTENV ?? null, bun:process.versions.bun ?? null,
   session:process.env.NOOK_WORKSPACE_SESSION ?? null, recovery:process.env.NOOK_WORKSPACE_PROCESS ?? null};
+// Members are released only after all placeholder leases have been committed.
+if (info.recovery) {
+  const registry = JSON.parse(fs.readFileSync(path.resolve('../../state/nook/state.json')));
+  assert.equal(Object.keys(registry.leases).length, 2, 'both leases must precede member startup');
+}
 `;
 const serverSource = `
 import http from 'node:http';
@@ -194,7 +200,7 @@ for (const { id: runner, command, filter } of runners.filter(({ id }) => !select
       await writeFile(path.join(root, "config/nook/config.toml"), `format_version = 1\ncaddy_admin = "${admin}"\n`);
       await writeFile(path.join(root, "package.json"), JSON.stringify({
         name: "nook-runner-fixture", private: true, version: "1.0.0",
-        packageManager: runner === "yarn" ? "yarn@4.18.1" : runner === "pnpm" ? "pnpm@12.15.0" : "npm@11.19.1", workspaces: ["apps/*", "wrapper"],
+        packageManager: runner === "yarn" ? "yarn@4.18.1" : runner === "pnpm" ? "pnpm@12.18.0" : "npm@11.19.1", workspaces: ["apps/*", "wrapper"],
         scripts: { dev: `node root-probe.mjs && ${command}` },
       }));
       await writeFile(path.join(root, "pnpm-workspace.yaml"), `packages:\n  - apps/*\n  - wrapper\npmOnFail: ignore\nincludeWorkspaceRoot: false\nlinkWorkspacePackages: true\nstoreDir: ${JSON.stringify(path.join(root, "pnpm-store"))}\n`);
@@ -217,7 +223,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 assert.ok(process.env.NOOK_WORKSPACE_SESSION);
-assert.equal(Object.keys(JSON.parse(fs.readFileSync(${JSON.stringify(path.join(root, "state/nook/state.json"))})).leases).length, 2);
+// The runner PID must exist before its placeholder leases can be persisted.
+// Routes precede root execution; leases precede member application execution.
 const config = await new Promise((resolve, reject) => http.get(${JSON.stringify(`${admin}/config/`)}, res => {
   let body=''; res.on('data',chunk=>body+=chunk); res.on('end',()=>resolve(body));
 }).on('error',reject));

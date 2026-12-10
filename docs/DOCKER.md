@@ -1,8 +1,8 @@
 # Caddy in Docker
 
 Nook can remain installed on the Linux or Windows host while Caddy 2.11 runs in a container. The
-official image is the supported path. Nook does not control Docker and neither starts nor stops
-Caddy. On Windows, native `caddy.exe` is the primary supported mode; Docker Desktop is a secondary
+official image is the supported path. Nook neither starts nor stops Caddy. Application stacks
+can separately use [`nook compose`](COMPOSE.md). On Windows, native `caddy.exe` is the primary supported mode; Docker Desktop is a secondary
 supported alternative.
 
 ## Recommended setup
@@ -125,3 +125,10 @@ and is therefore not exercised by the Linux Docker E2E.
 
 The Windows CI gate uses native `caddy.exe`. Docker Desktop validation supplements that gate and
 never replaces it.
+
+## Read-only diagnostics
+
+Use `nook doctor --json` to inspect configuration and ownership without reconciling
+resources. `--deep` explicitly enables active network probes; local reachability
+does not prove container, LAN or external tunnel reachability. See the
+[diagnostic guide](DIAGNOSTICS.md). `status` still reconciles before reporting.
