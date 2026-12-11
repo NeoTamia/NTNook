@@ -215,7 +215,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          version: 12.18.0
+          version: 12.28.0
           install: false
 
       - name: Install package
