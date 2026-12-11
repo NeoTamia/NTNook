@@ -277,6 +277,9 @@ nook run --name web --lan -- vite
 The application keeps its dynamically allocated port and its configured bind address
 (`127.0.0.1` by default). Caddy forwards `http://web.local` on port 80 to that application;
 the `.local` URL has no port to enter. The local `https://web.localhost` URL stays available.
+A multi-label name gets two LAN names: `api.shop` is announced and routed as
+`http://api-shop.local` (`lan_url`, `NOOK_LAN_URL`) and `http://api.shop.local` (`lan_alt_url`).
+Windows only resolves single-label `.local` names through mDNS, so use the dashed name there.
 
 ```text
 nook: domain=web.localhost url=https://web.localhost port=5173

@@ -7,10 +7,51 @@ use std::time::{Duration, Instant};
 use mdns_sd::{DaemonEvent, IfKind, Receiver, ServiceDaemon, ServiceInfo};
 use uuid::Uuid;
 
+/// Flattens a route name into one `.local` label: Windows only sends mDNS
+/// queries for single-label names, so `api.project` becomes `api-project.local`.
 pub(crate) fn hostname(localhost: &str) -> String {
     let name = localhost.strip_suffix(".localhost").unwrap_or(localhost);
     // Match mDNS's canonical .local suffix, including names such as api.local.
-    format!("{}.local", name.trim_end_matches(".local"))
+    let label = name.trim_end_matches(".local").replace('.', "-");
+    if label.len() <= MAX_LABEL {
+        return format!("{label}.local");
+    }
+    // Keep long flattened names valid DNS labels while staying unique and stable.
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(label.as_bytes());
+    let suffix: String = digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let prefix = label[..MAX_LABEL - suffix.len() - 1].trim_end_matches('-');
+    format!("{prefix}-{suffix}.local")
+}
+
+const MAX_LABEL: usize = 63;
+
+/// The multi-label `.local` name (`api.project.local`), also announced for
+/// resolvers that support it. `None` when the name is already a single label.
+pub(crate) fn alternate_hostname(localhost: &str) -> Option<String> {
+    let name = localhost.strip_suffix(".localhost").unwrap_or(localhost);
+    let dotted = format!("{}.local", name.trim_end_matches(".local"));
+    (dotted != hostname(localhost)).then_some(dotted)
+}
+
+/// Lets a LAN Caddy route also answer the multi-label name; the single-label
+/// name stays first, as the route's identity.
+pub(crate) fn add_alternate_host(route: &mut serde_json::Value, localhost: &str) {
+    if let Some(alternate) = alternate_hostname(localhost)
+        && let Some(hosts) = route["match"][0]["host"].as_array_mut()
+    {
+        hosts.push(alternate.into());
+    }
+}
+
+/// Every LAN name of a route, the single-label one first.
+pub(crate) fn hostnames(localhost: &str) -> Vec<String> {
+    std::iter::once(hostname(localhost))
+        .chain(alternate_hostname(localhost))
+        .collect()
 }
 
 pub(crate) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
@@ -30,7 +71,7 @@ pub(crate) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
 pub(crate) struct Advertisement {
     daemon: ServiceDaemon,
     events: Receiver<DaemonEvent>,
-    hostname: String,
+    hostnames: Vec<String>,
     port: u16,
     owner: Uuid,
     last_owner_check: Instant,
@@ -77,7 +118,10 @@ impl Advertisement {
         let advertisement = Self {
             daemon,
             events,
-            hostname: format!("{}.", hostname(localhost)),
+            hostnames: hostnames(localhost)
+                .into_iter()
+                .map(|name| format!("{name}."))
+                .collect(),
             port,
             owner,
             last_owner_check: Instant::now(),
@@ -85,16 +129,23 @@ impl Advertisement {
         // The LAN Caddy route accepts IPv4 clients.
         advertisement.daemon.disable_interface(IfKind::IPv6)?;
         advertisement.daemon.disable_interface(IfKind::LoopbackV4)?;
-        let service = ServiceInfo::new(
-            "_http._tcp.local.",
-            &format!("nook-{owner}"),
-            &advertisement.hostname,
-            "",
-            port,
-            &[("path", "/")][..],
-        )?
-        .enable_addr_auto();
-        advertisement.daemon.register(service)?;
+        for (index, hostname) in advertisement.hostnames.iter().enumerate() {
+            let instance = if index == 0 {
+                format!("nook-{owner}")
+            } else {
+                format!("nook-{owner}-{index}")
+            };
+            let service = ServiceInfo::new(
+                "_http._tcp.local.",
+                &instance,
+                hostname,
+                "",
+                port,
+                &[("path", "/")][..],
+            )?
+            .enable_addr_auto();
+            advertisement.daemon.register(service)?;
+        }
         Ok(advertisement)
     }
 
@@ -103,9 +154,9 @@ impl Advertisement {
             DaemonEvent::Error(error) => Some(format!(
                 "LAN name discovery failed: {error}"
             )),
-            DaemonEvent::NameChange(change) if change.original == self.hostname => Some(format!(
+            DaemonEvent::NameChange(change) if self.hostnames.contains(&change.original) => Some(format!(
                 "LAN name {} conflicts on {}; mDNS renamed it to {} (service port {}). Restart with another --name so the Caddy route and mDNS name agree",
-                self.hostname.trim_end_matches('.'),
+                change.original.trim_end_matches('.'),
                 change.intf_name,
                 change.new_name.trim_end_matches('.'),
                 self.port,
@@ -134,9 +185,35 @@ mod tests {
     #[test]
     fn lan_names_preserve_project_labels() {
         assert_eq!(hostname("api.localhost"), "api.local");
-        assert_eq!(hostname("api.project.localhost"), "api.project.local");
-        assert_eq!(hostname("api.localhost.localhost"), "api.localhost.local");
+        assert_eq!(hostname("api.project.localhost"), "api-project.local");
+        assert_eq!(hostname("api.localhost.localhost"), "api-localhost.local");
         assert_eq!(hostname("api.local.localhost"), "api.local");
+        let long = format!("{}.{}.localhost", "a".repeat(40), "b".repeat(40));
+        let flattened = hostname(&long);
+        let label = flattened.strip_suffix(".local").unwrap();
+        assert_eq!(label.len(), MAX_LABEL);
+        assert!(!label.contains('.'));
+        assert_eq!(flattened, hostname(&long));
+        assert_ne!(flattened, hostname(&long.replacen('b', "c", 1)));
+    }
+
+    #[test]
+    fn multi_label_names_keep_a_dotted_alternate() {
+        assert_eq!(alternate_hostname("api.localhost"), None);
+        assert_eq!(alternate_hostname("api.local.localhost"), None);
+        assert_eq!(
+            hostnames("api.project.localhost"),
+            ["api-project.local", "api.project.local"]
+        );
+        let mut route = serde_json::json!({"match": [{"host": ["api-project.local"]}]});
+        add_alternate_host(&mut route, "api.project.localhost");
+        assert_eq!(
+            route["match"][0]["host"],
+            serde_json::json!(["api-project.local", "api.project.local"])
+        );
+        let mut route = serde_json::json!({"match": [{"host": ["api.local"]}]});
+        add_alternate_host(&mut route, "api.localhost");
+        assert_eq!(route["match"][0]["host"], serde_json::json!(["api.local"]));
     }
 
     #[test]
@@ -149,8 +226,9 @@ mod tests {
         let daemon = ServiceDaemon::new_with_port(port).unwrap();
         let status = daemon.clone();
         let owner = Uuid::new_v4();
-        let local_name = format!("test-{owner}.localhost");
+        let local_name = format!("test-{owner}.wt.localhost");
         let expected_host = format!("{}.", hostname(&local_name));
+        let alternate_host = format!("{}.", alternate_hostname(&local_name).unwrap());
         let expected_service = format!("nook-{owner}._http._tcp.local.");
         let advertisement = Advertisement::register(daemon, &local_name, 12345, owner).unwrap();
         advertisement.daemon.disable_interface(IfKind::All).unwrap();
@@ -163,25 +241,27 @@ mod tests {
         client.disable_interface(IfKind::All).unwrap();
         client.enable_interface(IfKind::LoopbackV4).unwrap();
         let services = client.browse("_http._tcp.local.").unwrap();
-        let hosts = client.resolve_hostname(&expected_host, Some(5000)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let event = hosts
-                .recv_deadline(deadline)
-                .expect("mDNS hostname did not resolve");
-            if let HostnameResolutionEvent::AddressesFound(name, addresses) = event {
-                assert_eq!(name, expected_host);
-                assert!(
-                    addresses
-                        .iter()
-                        .all(|address| address.to_ip_addr().is_ipv4())
-                );
-                assert!(
-                    addresses
-                        .iter()
-                        .any(|address| address.to_ip_addr().is_loopback())
-                );
-                break;
+        for host in [&expected_host, &alternate_host] {
+            let hosts = client.resolve_hostname(host, Some(5000)).unwrap();
+            loop {
+                let event = hosts
+                    .recv_deadline(deadline)
+                    .expect("mDNS hostname did not resolve");
+                if let HostnameResolutionEvent::AddressesFound(name, addresses) = event {
+                    assert_eq!(&name, host);
+                    assert!(
+                        addresses
+                            .iter()
+                            .all(|address| address.to_ip_addr().is_ipv4())
+                    );
+                    assert!(
+                        addresses
+                            .iter()
+                            .any(|address| address.to_ip_addr().is_loopback())
+                    );
+                    break;
+                }
             }
         }
         loop {

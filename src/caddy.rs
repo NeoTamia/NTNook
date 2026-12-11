@@ -935,8 +935,14 @@ impl ManagedCaddyRoutes<'_> {
             },
         );
         apply_public_host(&mut proxy, route.public_host.as_deref());
+        let claimed = if lan {
+            crate::lan::add_alternate_host(&mut proxy, &route.hostname);
+            crate::lan::hostnames(&route.hostname)
+        } else {
+            vec![hostname.clone()]
+        };
         self.client.mutate_server_routes(server, move |mut routes| {
-            reject_foreign_hostname_claims(&routes, std::slice::from_ref(&hostname))?;
+            reject_foreign_hostname_claims(&routes, &claimed)?;
             reject_managed_hostname_claim(
                 &routes,
                 container_id,
@@ -1298,7 +1304,19 @@ pub(crate) fn build_container<'a>(
     if routes.is_empty() {
         return None;
     }
-    let mut hostnames: Vec<_> = routes.iter().map(|route| route.hostname.clone()).collect();
+    // A LAN route can also answer an alternate name after its primary one.
+    let mut hostnames: Vec<_> = routes
+        .iter()
+        .flat_map(|route| {
+            let extra = route.route["match"][0]["host"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned);
+            std::iter::once(route.hostname.clone()).chain(extra)
+        })
+        .collect();
     hostnames.sort();
     hostnames.dedup();
     let children: Vec<_> = routes

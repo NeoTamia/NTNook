@@ -1706,6 +1706,9 @@ fn run_command(
                     "nook: lan_url=http://{}",
                     crate::lan::hostname(&running.hostname)
                 )?;
+                if let Some(alternate) = crate::lan::alternate_hostname(&running.hostname) {
+                    writeln!(errors, "nook: lan_alt_url=http://{alternate}")?;
+                }
                 match crate::lan::addresses() {
                     Ok(addresses) if !addresses.is_empty() => {
                         for address in addresses {
@@ -1838,6 +1841,13 @@ fn run_workspace_command(
                     app.app.id,
                     crate::lan::hostname(&config.hostname)
                 )?;
+                if let Some(alternate) = crate::lan::alternate_hostname(&config.hostname) {
+                    writeln!(
+                        errors,
+                        "nook: app={} lan_alt_url=http://{alternate}",
+                        app.app.id
+                    )?;
+                }
             }
             if let Some(path) = &config.ignored_local_config {
                 writeln!(

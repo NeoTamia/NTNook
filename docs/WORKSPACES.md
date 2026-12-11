@@ -43,7 +43,7 @@ resolves environment references:
 | --- | --- |
 | `${api.url}` | Public route, for example `https://api.shop.localhost` |
 | `${api.tunnel_url}` | Public Cloudflare URL (requires `tunnel = "cloudflare"` on that app) |
-| `${api.lan_url}` | LAN route, for example `http://api.shop.local` (requires LAN on that app) |
+| `${api.lan_url}` | LAN route, for example `http://api-shop.local` (requires LAN on that app) |
 | `${api.upstream}` | Actual application address, for example `http://127.0.0.1:41001` |
 | `${api.host}` | Application bind IP, for example `127.0.0.1` |
 | `${api.port}` | Actual allocated port, including any fallback |
@@ -399,7 +399,7 @@ their existing scope and preserve other worktrees.
 ### LAN and tunnels to Caddy
 
 Use `nook run --lan`, or `lan = true` on selected apps, with either native launches
-or an external runner. Caddy serves `http://api.agent-a.shop.local`, with a separate
+or an external runner. Caddy serves `http://api-agent-a-shop.local`, with a separate
 mDNS advertisement for each owned app. Each app receives `NOOK_LAN_URL`; use
 `${api.lan_url}` for browser-facing sibling configuration and `${api.upstream}`
 for local server-to-server requests. `${api.url}` continues to denote the local
