@@ -3175,6 +3175,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: true,
+            follows: None,
         };
         store
             .mutate(|registry| {

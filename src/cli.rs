@@ -360,6 +360,9 @@ pub(crate) struct AliasSetArgs {
     /// Pass the requested `.localhost` Host header to the upstream.
     #[arg(long)]
     pub(crate) preserve_host: bool,
+    /// Keep following the named run's port when it restarts.
+    #[arg(long)]
+    pub(crate) follow: bool,
     /// Replace an existing Nook-owned route.
     #[arg(long)]
     pub(crate) force: bool,
@@ -1746,6 +1749,7 @@ fn run_command(
                     writeln!(errors, "warning: {warning}")?;
                 }
             }
+            refresh_following_aliases(&store, routes, &running.hostname, errors)?;
             let _ready = running.wait_for_readiness(&store, |warning| {
                 let _ = writeln!(errors, "warning: {warning}");
             })?;
@@ -1866,7 +1870,15 @@ fn run_workspace_command(
             }
             return Ok(outcome.exit_code);
         }
+        let hostnames: Vec<_> = prepared
+            .apps
+            .iter()
+            .map(|app| app.app.config.hostname.clone())
+            .collect();
         let mut running = prepared.start(&store, routes)?;
+        for hostname in &hostnames {
+            refresh_following_aliases(&store, routes, hostname, errors)?;
+        }
         for (id, app) in &running.apps {
             if let Some(warning) = &app.warning {
                 let _ = writeln!(errors, "warning: [{id}] {warning}");
@@ -1939,7 +1951,10 @@ fn set_alias_command(
 ) -> crate::Result<()> {
     let hostname = crate::config::normalize_hostname(&arguments.name)?;
     let store = crate::state::Store::new(crate::state::state_path()?);
-    let target = resolve_alias_target(&arguments.target, &store.load()?)?;
+    let (target, run) = resolve_alias_target(&arguments.target, &store.load()?)?;
+    if arguments.follow && run.is_none() {
+        return Err(io::Error::other("--follow requires the name of a running Nook run").into());
+    }
     let upstream = crate::caddy::normalize_upstream(&target)?;
     let scheme = match upstream.url.scheme() {
         "https" => crate::state::Scheme::Https,
@@ -1952,6 +1967,7 @@ fn set_alias_command(
         tls: !arguments.no_tls,
         preserve_host: arguments.preserve_host,
         force: arguments.force,
+        follows: run.filter(|_| arguments.follow),
     };
     let tailscale = (arguments.tailscale || arguments.funnel)
         .then(crate::tailscale::Client::from_environment)
@@ -2005,10 +2021,15 @@ fn set_alias_command(
 /// Resolves an alias target naming a Nook route (`api`, `api.localhost` or
 /// `https://api.localhost`) to that route's current upstream. Tailscale Serve
 /// cannot proxy to a `.localhost` name, and Caddy should not loop through itself.
-/// Ports and other URLs are returned unchanged.
-fn resolve_alias_target(target: &str, registry: &crate::state::Registry) -> crate::Result<String> {
+/// Ports and other URLs are returned unchanged. The second value is the run
+/// hostname when the target named a run, which `--follow` records.
+fn resolve_alias_target(
+    target: &str,
+    registry: &crate::state::Registry,
+) -> crate::Result<(String, Option<String>)> {
+    let unchanged = || Ok((target.to_owned(), None));
     if target.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Ok(target.to_owned());
+        return unchanged();
     }
     let is_url = target.contains("://");
     let name = target
@@ -2017,27 +2038,27 @@ fn resolve_alias_target(target: &str, registry: &crate::state::Registry) -> crat
         .unwrap_or(target);
     let name = name.strip_suffix('/').unwrap_or(name);
     if is_url && (name.len() == target.len() || !name.ends_with(".localhost")) {
-        return Ok(target.to_owned());
+        return unchanged();
     }
     let Ok(hostname) = crate::config::normalize_hostname(name) else {
-        return Ok(target.to_owned());
+        return unchanged();
     };
     let upstream = registry
         .leases
         .values()
         .find(|lease| lease.hostname == hostname)
-        .map(|lease| lease.target.clone())
+        .map(|lease| (lease.target.clone(), Some(hostname.clone())))
         .or_else(|| {
             registry
                 .aliases
                 .values()
                 .find(|alias| alias.hostname == hostname)
-                .map(|alias| alias.target.clone())
+                .map(|alias| (alias.target.clone(), None))
         });
     match upstream {
         Some(upstream) => Ok(upstream),
         // An explicit URL keeps its previous meaning when no route matches.
-        None if is_url => Ok(target.to_owned()),
+        None if is_url => unchanged(),
         None => Err(io::Error::other(format!(
             "no Nook run or alias named {hostname}; start it first or pass a port or URL"
         ))
@@ -2076,7 +2097,88 @@ fn remove_alias_command(
 fn list_alias_command(output: &mut impl Write) -> crate::Result<()> {
     let store = crate::state::Store::new(crate::state::state_path()?);
     for alias in crate::reconcile::list_aliases(&store)? {
-        writeln!(output, "{} -> {}", alias.hostname, alias.target)?;
+        write!(output, "{} -> {}", alias.hostname, alias.target)?;
+        if let Some(run) = &alias.follows {
+            write!(output, " (follows {run})")?;
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+/// Re-points aliases set with `--follow` at a run's current upstream. Failures
+/// are warnings: the run itself must not fail because of an alias.
+fn refresh_following_aliases(
+    store: &crate::state::Store,
+    routes: &mut impl crate::reconcile::RouteBackend,
+    hostname: &str,
+    errors: &mut impl Write,
+) -> io::Result<()> {
+    let Ok(registry) = store.load() else {
+        return Ok(());
+    };
+    let Some(target) = registry
+        .leases
+        .values()
+        .find(|lease| lease.hostname == hostname)
+        .and_then(|lease| crate::caddy::normalize_upstream(&lease.target).ok())
+        .map(|upstream| upstream.url.to_string())
+    else {
+        return Ok(());
+    };
+    for alias in registry
+        .aliases
+        .values()
+        .filter(|alias| alias.follows.as_deref() == Some(hostname) && alias.target != target)
+    {
+        match retarget_alias(store, routes, alias, &target) {
+            Ok(()) => writeln!(
+                errors,
+                "nook: alias {} -> {target} (follow)",
+                alias.hostname
+            )?,
+            Err(error) => writeln!(
+                errors,
+                "warning: cannot update alias {}: {error}",
+                alias.hostname
+            )?,
+        }
+    }
+    Ok(())
+}
+
+fn retarget_alias(
+    store: &crate::state::Store,
+    routes: &mut impl crate::reconcile::RouteBackend,
+    alias: &crate::state::Alias,
+    target: &str,
+) -> crate::Result<()> {
+    let _operations = store.lock_operations()?;
+    routes
+        .ensure(&crate::reconcile::RouteSpec {
+            public_host: None,
+            lan: false,
+            owner_id: alias.id,
+            hostname: alias.hostname.clone(),
+            target: target.to_owned(),
+            scheme: alias.scheme,
+            tls: alias.tls,
+            replace_existing: false,
+            preserve_host: alias.preserve_host,
+        })
+        .map_err(crate::reconcile::AliasError::Route)?;
+    let exposed = store.mutate(|registry| {
+        if let Some(stored) = registry.aliases.values_mut().find(|a| a.id == alias.id) {
+            stored.target = target.to_owned();
+        }
+        Ok(registry
+            .tailscale
+            .registrations
+            .values()
+            .any(|registration| registration.owner_id == alias.id))
+    })?;
+    if exposed {
+        crate::tailscale::Client::from_environment().retarget(store, alias.id, target)?;
     }
     Ok(())
 }
@@ -3084,7 +3186,10 @@ mod tests {
         ] {
             assert_eq!(
                 super::resolve_alias_target(target, &registry).unwrap(),
-                "http://127.0.0.1:40425",
+                (
+                    "http://127.0.0.1:40425".to_owned(),
+                    Some("web.wt.localhost".to_owned())
+                ),
                 "{target}"
             );
         }
@@ -3097,7 +3202,7 @@ mod tests {
         ] {
             assert_eq!(
                 super::resolve_alias_target(target, &registry).unwrap(),
-                target
+                (target.to_owned(), None)
             );
         }
         assert!(super::resolve_alias_target("missing", &registry).is_err());
@@ -3391,6 +3496,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         registry.aliases.insert(alias.hostname.clone(), alias);
         let mut output = Vec::new();
@@ -3450,6 +3556,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: false,
             preserve_host: false,
+            follows: None,
         };
         let local = Alias {
             id: Uuid::new_v4(),
@@ -3517,6 +3624,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         registry.aliases.insert(alias.hostname.clone(), alias);
         let inspection = crate::caddy::ManagedInspection {

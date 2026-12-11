@@ -1593,6 +1593,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         fixture
             .store
@@ -1780,6 +1781,7 @@ mod tests {
                 scheme: Scheme::Http,
                 tls: true,
                 preserve_host: false,
+                follows: None,
             };
             fixture
                 .store

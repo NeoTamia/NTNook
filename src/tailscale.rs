@@ -966,6 +966,34 @@ impl Client {
         }
     }
 
+    /// Points an owner's registration at a new target on the same tailnet port,
+    /// so its URL does not change. Returns false when the owner has none.
+    pub(crate) fn retarget(
+        &self,
+        store: &Store,
+        owner_id: Uuid,
+        target: &str,
+    ) -> Result<bool, Error> {
+        let target = serve_target(target)?;
+        let found = store.mutate(|registry| {
+            let dns_name = registry.tailscale.dns_name.clone();
+            Ok(registry
+                .tailscale
+                .registrations
+                .iter_mut()
+                .find(|(_, registration)| registration.owner_id == owner_id)
+                .map(|(port, registration)| {
+                    registration.target = target.clone();
+                    (*port, registration.funnel, dns_name)
+                }))
+        })?;
+        let Some((port, funnel, Some(dns_name))) = found else {
+            return Ok(false);
+        };
+        self.serve_on(&dns_name, port, &target, funnel)?;
+        Ok(true)
+    }
+
     fn serve_off(&self, port: u16) -> Result<(), Error> {
         self.checked(&["serve", &format!("--https={port}"), "--set-path=/", "off"])
             .map(|_| ())
@@ -1685,6 +1713,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         let lease = Lease {
             worktree: None,

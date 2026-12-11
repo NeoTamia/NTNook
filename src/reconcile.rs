@@ -66,6 +66,7 @@ pub(crate) struct AliasRequest {
     pub(crate) tls: bool,
     pub(crate) preserve_host: bool,
     pub(crate) force: bool,
+    pub(crate) follows: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,6 +180,7 @@ pub(crate) fn set_alias_with<T, E: From<AliasError>>(
         scheme: request.scheme,
         tls: request.tls,
         preserve_host: request.preserve_host,
+        follows: request.follows,
     };
     let operation_id = Uuid::new_v4();
     store
@@ -1399,6 +1401,7 @@ mod tests {
             tls: true,
             preserve_host: false,
             force,
+            follows: None,
         }
     }
 
@@ -1416,6 +1419,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         }
     }
 

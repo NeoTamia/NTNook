@@ -310,6 +310,59 @@ https://localhost:443 {{
     );
     assert_eq!(running.wait().unwrap().code(), Some(130));
 
+    // An alias set with --follow moves to the run's new port when it restarts.
+    let follow_host = format!("follow-{unique}.localhost");
+    for (round, port) in [(0, "39101"), (1, "39102")] {
+        let mut running = Command::new(env!("CARGO_BIN_EXE_nook"))
+            .env("NOOK_DISABLE_UPDATE_CHECK", "1")
+            .args([
+                "run",
+                "--name",
+                &run_host,
+                "--app-port",
+                port,
+                "--",
+                "/usr/bin/python3",
+                "-c",
+                script,
+            ])
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", &state_home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_for_state(&state_home, &run_host, "ready");
+        if round == 0 {
+            assert_success(&nook(
+                &config_home,
+                &state_home,
+                &["alias", "set", &follow_host, &run_host, "--follow"],
+            ));
+        }
+        let list = nook(&config_home, &state_home, &["alias", "list"]);
+        let list = String::from_utf8(list.stdout).unwrap();
+        assert!(
+            list.contains(&format!(
+                "{follow_host} -> http://127.0.0.1:{port}/ (follows {run_host})"
+            )),
+            "{list}"
+        );
+        assert!(https_body(&follow_host).contains("Directory listing"));
+        assert_success(
+            &Command::new("kill")
+                .args(["-INT", &running.id().to_string()])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(running.wait().unwrap().code(), Some(130));
+    }
+    assert_success(&nook(
+        &config_home,
+        &state_home,
+        &["alias", "remove", &follow_host],
+    ));
+
     let lan_host = http_run_host.replace(".localhost", ".local");
     let lan_config = directory.join("nook.toml");
     fs::write(&lan_config, "format_version = 1\nlan = false\n").unwrap();
