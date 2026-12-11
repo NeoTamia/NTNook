@@ -432,7 +432,7 @@ the other worktree serving.
 Use `nook doctor --json` to inspect configuration and ownership without reconciling
 resources. `--deep` explicitly enables active network probes; local reachability
 does not prove container, LAN or external tunnel reachability. See the
-[diagnostic guide](DIAGNOSTICS.md). `status` still reconciles before reporting.
+[diagnostic guide](diagnostics.md). `status` still reconciles before reporting.
 ## Cloudflare Quick Tunnels
 
 Set `tunnel = "cloudflare"` on individual `[[apps]]` entries, or use
@@ -441,11 +441,11 @@ resolved before apps or the root runner start. `${api.tunnel_url}` can therefore
 be used in another app's environment. Each child also receives its own
 `NOOK_TUNNEL_URL`; joining wrappers must not override exposure options.
 Worktrees remain isolated. These are public, ephemeral URLs, without SSE support.
-See [the Cloudflare guide](CLOUDFLARE.md) for prerequisites and recovery.
+See [the Cloudflare guide](exposure/cloudflare.md) for prerequisites and recovery.
 
 ### ngrok
 
 Use `tunnel = "ngrok"` per app and `${api.tunnel_url}` for public references.
 Multiple selected ngrok apps require distinct explicit `ngrok_url` values.
 The root owns the agents in native and runner mode; members inherit URLs.
-See [ngrok tunnels](NGROK.md).
+See [ngrok tunnels](exposure/ngrok.md).

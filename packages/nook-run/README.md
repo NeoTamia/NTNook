@@ -4,7 +4,7 @@ Run a JavaScript development command through a system-installed [Nook](https://g
 
 When started inside a Nook workspace runner session, the same wrapper joins its
 app's prepared configuration. Package scripts need no second wrapper. See
-[monorepo workspaces](https://github.com/NeoTamia/NTNook/blob/dev/docs/WORKSPACES.md)
+[monorepo workspaces](https://github.com/NeoTamia/NTNook/blob/dev/docs/workspaces.md)
 for runner setup (Turbo, Lerna, pnpm, Bun, Vite Task, direct Nx, and the bounded
 moon/Yarn checks), Turbo's environment allowlist, and the root
 `nook run --runner -- <dev command>` invocation.
@@ -59,5 +59,5 @@ features. Native Nook installations on Linux and Windows are discovered through 
 
 Inside a workspace session, a missing Nook executable refuses direct fallback. An invalid
 or expired session also fails explicitly. An installed Nook returning an error never
-triggers fallback. See the [agent usage guide](https://github.com/NeoTamia/NTNook/blob/dev/docs/AGENT_USAGE.md)
+triggers fallback. See the [agent usage guide](https://github.com/NeoTamia/NTNook/blob/dev/docs/agents.md)
 for the portable Nook skill, readiness checks, and owned cleanup.

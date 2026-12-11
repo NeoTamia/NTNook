@@ -83,8 +83,8 @@ Try: “Use Nook to start this app, verify its actual URL, run the existing E2E
 command, then stop only the session you created.” The entrypoint routes to
 configuration, workspaces/worktrees, verification or recovery on demand.
 
-See [workspace runner details](WORKSPACES.md), [Docker setup](DOCKER.md), and
-the [main setup guide](../README.md#prepare-caddy-for-nook) only when needed.
+See [workspace runner details](workspaces.md), [Docker setup](caddy-docker.md), and
+the [Caddy setup guide](caddy-setup.md) only when needed.
 The [evaluation scenarios](../tests/agent_skills/scenarios.md) distinguish tested
 behavior from future evaluation work. No provider-specific metadata, plugins,
 hooks or MCP server are required by this skill.
@@ -92,16 +92,16 @@ hooks or MCP server are required by this skill.
 ## Capability boundary
 
 The portable workflow uses CLI launch and lifecycle commands. This checkout also
-provides optional [structured JSON/URL discovery and local MCP](MCP.md), with a
+provides optional [structured JSON/URL discovery and local MCP](mcp.md), with a
 versioned output/error contract, read-only defaults and explicit alias grants.
 Check the installed binary's help before using these additions; the skill's
 baseline remains usable with older versions. MCP does not launch or stop apps.
-Doctor, Compose orchestration and Cloudflare named tunnels remain separate
-future milestones. Doctor must separate diagnosis from repair; Compose and
-additional tunnels require separate ownership and exposure designs.
+Read-only inspection is available through [`nook doctor`](diagnostics.md), and
+labelled Docker Compose services through [`nook compose`](compose.md).
+Cloudflare named tunnels remain a separate future milestone.
 
 Existing LAN, standalone Tailscale Serve/Funnel and
-[Cloudflare Quick Tunnels](CLOUDFLARE.md) and [ngrok](NGROK.md) are available.
+[Cloudflare Quick Tunnels](exposure/cloudflare.md) and [ngrok](exposure/ngrok.md) are available.
 ngrok uses an existing account and can select an already available domain; it
 connects directly to the loopback app, bypassing Caddy middleware. Quick Tunnel URLs are
 public and ephemeral; cloudflared installation is explicit. Serve is not supported for multi-app
