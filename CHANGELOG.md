@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.13.0](https://github.com/NeoTamia/NTNook/compare/v0.12.0...v0.13.0) (2026-12-11)
+
+
+### ✨ Features
+
+* **alias:** Accept a Nook route name as alias target ([6e1e56d](https://github.com/NeoTamia/NTNook/commit/6e1e56d93ff8f0a6a332e50abee4f82f8744e0d2))
+* **alias:** Add --follow to track a run across restarts ([c39adfc](https://github.com/NeoTamia/NTNook/commit/c39adfc3246455023957857eec09957cc67865c2))
+* **cloudflare:** Add per-zone settings with optional dotted hostnames ([2d915e5](https://github.com/NeoTamia/NTNook/commit/2d915e5caf195284d296d858214d46467b3c57a2))
+* **cloudflare:** Publish stable URLs on your own domain with named tunnels ([90883b2](https://github.com/NeoTamia/NTNook/commit/90883b28dd64aa1ba3348cda09a6c04b59007dc9))
+
+
+### 🐛 Bug Fixes
+
+* **cli:** Stop treating real subcommands as run names ([69068eb](https://github.com/NeoTamia/NTNook/commit/69068ebef294b150b0fd1e33ab611fc6eb091e57))
+* **lan:** Announce a single-label .local name for Windows ([d26bc6f](https://github.com/NeoTamia/NTNook/commit/d26bc6f85fef0771f866e2980df298b41d6482b3))
+
+
+### 📚 Documentation
+
+* Rewrite readme and restructure documentation ([#113](https://github.com/NeoTamia/NTNook/issues/113)) ([037381a](https://github.com/NeoTamia/NTNook/commit/037381afc14100832eaabbad9581721869286d31))
+
 ## [0.12.0](https://github.com/NeoTamia/NTNook/compare/v0.11.0...v0.12.0) (2026-12-09)
 
 
