@@ -60,8 +60,8 @@ jobs:
           version="${RELEASE_TAG#v}"
           archive="nook-${RELEASE_TARGET}.tar.xz"
           install -D -m 0755 "target/${RELEASE_TARGET}/release/nook" dist/nook
-          cp README.md RELEASE.md LICENSE dist/
-          tar --create --xz --file "$archive" --directory dist nook README.md RELEASE.md LICENSE
+          cp README.md CHANGELOG.md LICENSE dist/
+          tar --create --xz --file "$archive" --directory dist nook README.md CHANGELOG.md LICENSE
           sha256sum "$archive" > "${archive}.sha256"
           install -m 0755 install.sh nook-installer.sh
           mkdir release-assets
@@ -120,7 +120,7 @@ jobs:
           $target = "x86_64-pc-windows-msvc"
           $archive = "nook-$target.zip"
           New-Item -ItemType Directory -Path dist, release-assets | Out-Null
-          Copy-Item target/release/nook.exe, README.md, RELEASE.md, LICENSE -Destination dist
+          Copy-Item target/release/nook.exe, README.md, CHANGELOG.md, LICENSE -Destination dist
           Compress-Archive -Path dist/* -DestinationPath "release-assets/$archive"
           $hash = (Get-FileHash -Algorithm SHA256 "release-assets/$archive").Hash.ToLowerInvariant()
           "$hash  $archive" | Set-Content -Encoding ascii "release-assets/$archive.sha256"

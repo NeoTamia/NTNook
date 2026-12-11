@@ -5,7 +5,7 @@ on:
     paths:
       - '.github/workflows/ci-agent-skills.yml'
       - 'skills/nook/**'
-      - 'docs/AGENT_USAGE.md'
+      - 'docs/agents.md'
       - 'tests/agent_skill_contract.mjs'
       - 'tests/agent_skills/**'
       - 'src/**'
@@ -17,7 +17,7 @@ on:
     paths:
       - '.github/workflows/ci-agent-skills.yml'
       - 'skills/nook/**'
-      - 'docs/AGENT_USAGE.md'
+      - 'docs/agents.md'
       - 'tests/agent_skill_contract.mjs'
       - 'tests/agent_skills/**'
       - 'src/**'

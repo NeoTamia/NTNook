@@ -11,14 +11,14 @@ on:
       - "packages/nook-run/bin/**"
       - "packages/nook-run/test/**"
       - "packages/nook-run/README.md"
-      - "docs/WORKSPACES.md"
-      - "docs/COMPOSE.md"
+      - "docs/workspaces.md"
+      - "docs/compose.md"
 
-      - "docs/NGROK.md"
+      - "docs/exposure/ngrok.md"
       - "tests/**"
       - "docker/**"
       - "README.md"
-      - "RELEASE.md"
+      - "CHANGELOG.md"
       - "LICENSE"
       - "install.sh"
       - "install.ps1"
@@ -32,14 +32,14 @@ on:
       - "packages/nook-run/bin/**"
       - "packages/nook-run/test/**"
       - "packages/nook-run/README.md"
-      - "docs/WORKSPACES.md"
-      - "docs/COMPOSE.md"
+      - "docs/workspaces.md"
+      - "docs/compose.md"
 
-      - "docs/NGROK.md"
+      - "docs/exposure/ngrok.md"
       - "tests/**"
       - "docker/**"
       - "README.md"
-      - "RELEASE.md"
+      - "CHANGELOG.md"
       - "LICENSE"
       - "install.sh"
       - "install.ps1"
@@ -109,7 +109,7 @@ jobs:
         run: |
           cargo build --locked --release
           install -D -m 0755 target/release/nook dist/nook
-          cp README.md RELEASE.md dist/
+          cp README.md CHANGELOG.md LICENSE dist/
           cd dist
           sha256sum nook > nook.sha256
 

@@ -5,7 +5,7 @@ and publishes **explicitly declared HTTP endpoints** through your existing Caddy
 Configure Caddy and trust its CA once, as for `nook run`. Nook never starts,
 stops, installs or rewrites the configuration of the Caddy service itself.
 
-This is separate from [running Caddy in Docker](DOCKER.md). There is no Nook
+This is separate from [running Caddy in Docker](caddy-docker.md). There is no Nook
 daemon or Docker SDK, and Nook does not open the Docker socket itself. The Docker
 CLI still requires permission to use the local engine. The lifecycle is tested with
 Compose 2.26.1 and 5.6.1; canonical JSON and, when requested, `--wait-timeout`
@@ -209,7 +209,7 @@ The first registry write migrates historical versions 1–5 to version 6, retain
 Compose and provider-aware tunnels together. Exact input is saved as
 `state.pre-v6.json`; older backups are preserved and a conflicting v6 backup
 blocks mutation. Read-only observations never rewrite state. See
-[registry compatibility](CLOUDFLARE.md#failure-and-recovery). Do not restore
+[registry compatibility](exposure/cloudflare.md#failure-and-recovery). Do not restore
 an old registry while managed Compose resources are running; stop them first.
 Ownership labels alone are not sufficient to adopt resources after losing state.
 
