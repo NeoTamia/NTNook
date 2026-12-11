@@ -25,9 +25,32 @@ pub(crate) struct Settings {
     /// Cloudflare zone for stable named tunnels; Quick Tunnels without it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) domain: Option<String>,
-    /// `cloudflared tunnel login` certificates by domain; others use cloudflared's default.
+    /// Per-zone settings, keyed by domain.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) origin_certs: BTreeMap<String, String>,
+    pub(crate) zones: BTreeMap<String, Zone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Zone {
+    /// `cloudflared tunnel login` certificate; cloudflared's default when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) origin_cert: Option<String>,
+    /// One label under the zone (`api-shop.example.com`), covered by Universal SSL.
+    /// Disable only with a certificate for deeper names (Advanced Certificate Manager).
+    #[serde(skip_serializing_if = "is_true")]
+    pub(crate) flatten: bool,
+}
+impl Default for Zone {
+    fn default() -> Self {
+        Self {
+            origin_cert: None,
+            flatten: true,
+        }
+    }
+}
+fn is_true(value: &bool) -> bool {
+    *value
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -36,7 +59,7 @@ impl Default for Settings {
             protocol: "auto".into(),
             startup_timeout_seconds: 60,
             domain: None,
-            origin_certs: BTreeMap::new(),
+            zones: BTreeMap::new(),
         }
     }
 }
@@ -48,11 +71,15 @@ impl Settings {
         {
             return Err("expected a binary, protocol auto/quic/http2, and startup_timeout_seconds in 1..=600".into());
         }
-        for domain in self.domain.iter().chain(self.origin_certs.keys()) {
+        for domain in self.domain.iter().chain(self.zones.keys()) {
             validate_domain(domain)?;
         }
-        if self.origin_certs.values().any(String::is_empty) {
-            return Err("origin_certs paths cannot be empty".into());
+        if self
+            .zones
+            .values()
+            .any(|zone| zone.origin_cert.as_deref() == Some(""))
+        {
+            return Err("zone origin_cert paths cannot be empty".into());
         }
         Ok(())
     }
@@ -98,7 +125,7 @@ impl NamedTunnel {
         store: &Store,
     ) -> Result<Self, RunError> {
         validate_domain(domain).map_err(failure)?;
-        let hostname = format!("{}.{domain}", crate::lan::label(local_hostname));
+        let hostname = public_hostname(settings, domain, local_hostname);
         let url = format!("https://{hostname}");
         if store.load()?.tunnels.values().any(|entry| {
             entry.url.as_deref() == Some(url.as_str()) && entry.phase != Phase::Stopping
@@ -176,10 +203,28 @@ impl NamedTunnel {
     }
 }
 
+/// `api.shop` becomes `api-shop.<domain>`, or `api.shop.<domain>` without flattening.
+fn public_hostname(settings: &Settings, domain: &str, local_hostname: &str) -> String {
+    let flatten = settings.zones.get(domain).is_none_or(|zone| zone.flatten);
+    let name = if flatten {
+        crate::lan::label(local_hostname)
+    } else {
+        local_hostname
+            .strip_suffix(".localhost")
+            .unwrap_or(local_hostname)
+            .to_owned()
+    };
+    format!("{name}.{domain}")
+}
+
 fn origin_cert(settings: &Settings, domain: &str) -> Result<PathBuf, RunError> {
     let home =
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let path = match settings.origin_certs.get(domain) {
+    let path = match settings
+        .zones
+        .get(domain)
+        .and_then(|zone| zone.origin_cert.as_ref())
+    {
         Some(path) => match (path.strip_prefix("~/"), &home) {
             (Some(rest), Some(home)) => home.join(rest),
             _ => PathBuf::from(path),
@@ -190,7 +235,7 @@ fn origin_cert(settings: &Settings, domain: &str) -> Result<PathBuf, RunError> {
     };
     if !path.is_file() {
         return Err(failure(format!(
-            "no Cloudflare origin certificate for {domain} at {}; run `cloudflared tunnel login` and select {domain}, or set [cloudflare.origin_certs]",
+            "no Cloudflare origin certificate for {domain} at {}; run `cloudflared tunnel login` and select {domain}, or set origin_cert under [cloudflare.zones.\"{domain}\"]",
             path.display()
         )));
     }
@@ -926,6 +971,33 @@ mod tests {
         ] {
             assert!(validate_domain(domain).is_err(), "{domain}");
         }
+    }
+    #[test]
+    fn named_tunnel_hostnames_are_flattened_unless_disabled() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            public_hostname(&settings, "example.com", "api.shop.localhost"),
+            "api-shop.example.com"
+        );
+        settings.zones.insert(
+            "example.com".into(),
+            Zone {
+                origin_cert: None,
+                flatten: false,
+            },
+        );
+        assert_eq!(
+            public_hostname(&settings, "example.com", "api.shop.localhost"),
+            "api.shop.example.com"
+        );
+        assert_eq!(
+            public_hostname(&settings, "example.com", "api.localhost"),
+            "api.example.com"
+        );
+        assert_eq!(
+            public_hostname(&settings, "other.com", "api.shop.localhost"),
+            "api-shop.other.com"
+        );
     }
     #[test]
     fn public_url_has_exact_provider_boundary() {

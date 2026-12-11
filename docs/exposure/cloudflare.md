@@ -50,7 +50,7 @@ request limit nor the SSE restriction.
 
    cloudflared writes the origin certificate to `~/.cloudflared/cert.pem`. For a second
    zone, move that file aside (for example `~/.cloudflared/other.fr.pem`) before logging
-   in again, and map it below.
+   in again, and set it as that zone's `origin_cert` below.
 
 2. Choose the default zone in the global configuration:
 
@@ -58,8 +58,9 @@ request limit nor the SSE restriction.
    [cloudflare]
    domain = "example.com"
 
-   [cloudflare.origin_certs]          # optional; unlisted zones use ~/.cloudflared/cert.pem
-   "other.fr" = "~/.cloudflared/other.fr.pem"
+   # Optional per-zone settings. Without origin_cert, ~/.cloudflared/cert.pem is used.
+   [cloudflare.zones."other.fr"]
+   origin_cert = "~/.cloudflared/other.fr.pem"
    ```
 
    A project overrides the zone with `cloudflare_domain = "other.fr"` in `nook.toml` or
@@ -71,6 +72,16 @@ The public hostname is the run name flattened into one label on the zone:
 `redesign.portfolio-pro` becomes `https://redesign-portfolio-pro.example.com`. One label
 keeps the hostname covered by Cloudflare's free Universal SSL certificate. Use `--name`
 to choose it. `NOOK_TUNNEL_URL` is known before the application starts.
+
+With a certificate for deeper names on a zone (Advanced Certificate Manager or Total TLS),
+keep the dots for that zone only:
+
+```toml
+[cloudflare.zones."example.com"]
+flatten = false   # https://redesign.portfolio-pro.example.com
+```
+
+Without such a certificate, browsers reject those names.
 
 On the first run of a hostname, Nook runs `cloudflared tunnel create nook-<hostname>`
 with the zone's certificate and keeps the tunnel credentials privately under
@@ -108,6 +119,10 @@ binary = "cloudflared"
 protocol = "auto"
 startup_timeout_seconds = 60
 # domain = "example.com"   # default zone for stable named tunnels
+
+# [cloudflare.zones."example.com"]
+# origin_cert = "~/.cloudflared/cert.pem"   # cloudflared login certificate for this zone
+# flatten = true                            # false keeps dotted names; needs a certificate
 ```
 
 `binary` is a PATH executable or a path, not a shell command. On Windows, use

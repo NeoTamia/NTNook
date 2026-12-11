@@ -485,7 +485,7 @@ fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
     let config_path = root.join("config/nook/config.toml");
     let mut config = fs::read_to_string(&config_path).unwrap();
     config.push_str(&format!(
-        "domain = \"example.test\"\n[cloudflare.origin_certs]\n\"example.test\" = {:?}\n\"missing.test\" = \"/nonexistent/cert.pem\"\n",
+        "domain = \"example.test\"\n[cloudflare.zones.\"example.test\"]\norigin_cert = {:?}\n[cloudflare.zones.\"missing.test\"]\norigin_cert = \"/nonexistent/cert.pem\"\n",
         cert.to_str().unwrap()
     ));
     fs::write(&config_path, config).unwrap();
