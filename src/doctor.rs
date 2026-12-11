@@ -549,6 +549,7 @@ fn inspect_project(
     }
     let run = crate::cli::RunArgs {
         ngrok_url: None,
+        cloudflare_domain: None,
         tunnel: None,
         no_tunnel: false,
         observation: true,
@@ -1055,6 +1056,9 @@ fn inspect_routes(
                 &ranges,
             );
             caddy::apply_public_host(&mut expected, spec.public_host.as_deref());
+            if lan {
+                crate::lan::add_alternate_host(&mut expected, &spec.hostname);
+            }
             let rows = observed.get(&id);
             let correct = rows.is_some_and(|rows| {
                 rows.len() == 1

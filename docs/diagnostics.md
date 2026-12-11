@@ -1,4 +1,20 @@
-# Inspecting Nook without repairing it
+# Diagnostics and troubleshooting
+
+## Common errors
+
+| Message | Fix |
+| --- | --- |
+| `Caddy Admin API request failed` | Check that Caddy is running and that `caddy_admin` is correct. For a Unix socket, check that your session has the `caddy` group and that the Caddyfile uses `unix//run/caddy/admin.socket\|0660`. See [Caddy setup](caddy-setup.md#linux-unix-admin-socket-optional). |
+| `expected exactly one ... server; detected: none` | Add the matching `:443` or `:80` listener to Caddy. |
+| Several compatible servers detected | Set `https_server` or `http_server` to one of the reported candidates. |
+| `no selected Caddy HTTP server` | Add a `:80` listener before using `--no-tls` or `--lan`. |
+| `hostname ... foreign Caddy route` | Choose another name, or change that route outside Nook. |
+| `drift detected`, pending cleanup | Run `nook prune`. |
+| `local_ca not trusted` | Run the `caddy trust --address ...` command Nook prints. Nook never runs it. |
+| Readiness warning | Check that the application listens on `HOST` and `PORT`. The route and process stay active. |
+| Strict port occupied | Free the port, choose another one or drop `--strict-port`. |
+
+## Inspecting without repairing
 
 Configure Caddy and its CA once, then use `nook run` as usual. When something is
 wrong, `nook doctor` observes the current situation without reconciling it.
@@ -11,7 +27,7 @@ wrong, `nook doctor` observes the current situation without reconciling it.
 | `nook prune` | Explicitly retry recovery, restore routes and clean dead/orphaned resources |
 
 `list`, `alias list`, and `tailscale status` also reconcile before reporting.
-The `list`, `alias list`, and `status` commands also support `--read-only` (and `--json` with that flag) through the [MCP observation API](MCP.md). Their default forms are not substitutes for read-only inspection. Reconciliation can change
+The `list`, `alias list`, and `status` commands also support `--read-only` (and `--json` with that flag) through the [MCP observation API](mcp.md). Their default forms are not substitutes for read-only inspection. Reconciliation can change
 routes, the registry, Tailscale registrations and workspace process/session
 cleanup. A `status` result describes what remains **after** that intervention.
 
@@ -138,7 +154,7 @@ unavailable prerequisites are not treated as success.
 `--json` writes exactly one report to stdout, with no update banner. The
 [JSON schema](doctor.schema.json) documents version 1. Consumers should ignore
 unknown fields and branch on IDs/reason codes, not human messages. Breaking
-changes require a schema-version increment. The [MCP server](MCP.md) exposes its own observation tools and response contract.
+changes require a schema-version increment. The [MCP server](mcp.md) exposes its own observation tools and response contract.
 It does not expose `doctor` as a tool; agents can execute this command and parse
 its versioned report separately.
 

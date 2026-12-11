@@ -99,6 +99,9 @@ pub(crate) struct Alias {
     #[serde(default = "default_true")]
     pub(crate) tls: bool,
     pub(crate) preserve_host: bool,
+    /// Run hostname whose upstream this alias follows when the run restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) follows: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -988,6 +991,7 @@ mod tests {
                                 scheme: Scheme::Http,
                                 tls: true,
                                 preserve_host: false,
+                                follows: None,
                             },
                         );
                         Ok(())

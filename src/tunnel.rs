@@ -1,4 +1,5 @@
 //! Shared ownership and supervision for foreground tunnels. No account provisioning or service management.
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -21,6 +22,35 @@ pub(crate) struct Settings {
     pub(crate) binary: String,
     pub(crate) protocol: String,
     pub(crate) startup_timeout_seconds: u64,
+    /// Cloudflare zone for stable named tunnels; Quick Tunnels without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) domain: Option<String>,
+    /// Per-zone settings, keyed by domain.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) zones: BTreeMap<String, Zone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Zone {
+    /// `cloudflared tunnel login` certificate; cloudflared's default when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) origin_cert: Option<String>,
+    /// One label under the zone (`api-shop.example.com`), covered by Universal SSL.
+    /// Disable only with a certificate for deeper names (Advanced Certificate Manager).
+    #[serde(skip_serializing_if = "is_true")]
+    pub(crate) flatten: bool,
+}
+impl Default for Zone {
+    fn default() -> Self {
+        Self {
+            origin_cert: None,
+            flatten: true,
+        }
+    }
+}
+fn is_true(value: &bool) -> bool {
+    *value
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -28,6 +58,8 @@ impl Default for Settings {
             binary: "cloudflared".into(),
             protocol: "auto".into(),
             startup_timeout_seconds: 60,
+            domain: None,
+            zones: BTreeMap::new(),
         }
     }
 }
@@ -39,8 +71,228 @@ impl Settings {
         {
             return Err("expected a binary, protocol auto/quic/http2, and startup_timeout_seconds in 1..=600".into());
         }
+        for domain in self.domain.iter().chain(self.zones.keys()) {
+            validate_domain(domain)?;
+        }
+        if self
+            .zones
+            .values()
+            .any(|zone| zone.origin_cert.as_deref() == Some(""))
+        {
+            return Err("zone origin_cert paths cannot be empty".into());
+        }
         Ok(())
     }
+}
+
+/// A Cloudflare zone such as `example.com`, lowercase ASCII.
+pub(crate) fn validate_domain(domain: &str) -> Result<(), String> {
+    let labels: Vec<_> = domain.split('.').collect();
+    if labels.len() < 2
+        || domain.len() > 200
+        || matches!(labels.last(), Some(&"localhost" | &"local"))
+        || labels.iter().any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return Err(format!(
+            "invalid Cloudflare domain `{domain}`; expected a lowercase zone such as example.com"
+        ));
+    }
+    Ok(())
+}
+
+/// A stable public hostname on the user's zone, served by a reusable named tunnel.
+pub(crate) struct NamedTunnel {
+    pub(crate) hostname: String,
+    tunnel_id: String,
+    credentials: PathBuf,
+}
+
+impl NamedTunnel {
+    /// Creates the tunnel and its credentials on first use, then (re)routes its
+    /// DNS record. Runs before any route or application exists.
+    fn prepare(
+        settings: &Settings,
+        domain: &str,
+        local_hostname: &str,
+        store: &Store,
+    ) -> Result<Self, RunError> {
+        validate_domain(domain).map_err(failure)?;
+        let hostname = public_hostname(settings, domain, local_hostname);
+        let url = format!("https://{hostname}");
+        if store.load()?.tunnels.values().any(|entry| {
+            entry.url.as_deref() == Some(url.as_str()) && entry.phase != Phase::Stopping
+        }) {
+            return Err(failure(format!(
+                "{url} is already exposed by another run; stop it first"
+            )));
+        }
+        let cert = origin_cert(settings, domain)?;
+        let directory = crate::config::global_config_path()
+            .map_err(wrapped)?
+            .with_file_name("cloudflare");
+        if let Some(parent) = directory.parent() {
+            fs::create_dir_all(parent).map_err(wrapped)?;
+        }
+        match crate::platform::create_private_directory(&directory) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(wrapped(error));
+            }
+            _ => {}
+        }
+        let credentials = directory.join(format!("{hostname}.json"));
+        let name = format!("nook-{}", hostname.replace('.', "-"));
+        if !credentials.exists() {
+            let mut argv = cloudflared(settings, &cert);
+            argv.extend(["create".into(), "--credentials-file".into()]);
+            argv.push(credentials.clone().into_os_string());
+            argv.push(name.clone().into());
+            auxiliary(
+                &argv,
+                settings,
+                &format!(
+                    "cannot create Cloudflare tunnel {name}; if it already exists without credentials in {}, delete it with `cloudflared tunnel delete {name}`",
+                    credentials.display()
+                ),
+            )?;
+        }
+        let tunnel_id = fs::read(&credentials)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|value| value["TunnelID"].as_str().map(str::to_owned))
+            .and_then(|id| Uuid::parse_str(&id).ok())
+            .ok_or_else(|| {
+                failure(format!(
+                    "invalid tunnel credentials {}; delete the file and the tunnel {name} to recreate them",
+                    credentials.display()
+                ))
+            })?
+            .to_string();
+        // Never overwrite: the record may belong to a real site on the zone.
+        let mut argv = cloudflared(settings, &cert);
+        argv.extend(["route".into(), "dns".into()]);
+        argv.extend([tunnel_id.clone().into(), hostname.clone().into()]);
+        auxiliary(
+            &argv,
+            settings,
+            &format!(
+                "cannot route {hostname} to tunnel {name}; if a DNS record already uses this name, remove it in Cloudflare or choose another --name"
+            ),
+        )?;
+        Ok(Self {
+            hostname,
+            tunnel_id,
+            credentials,
+        })
+    }
+
+    fn run_arguments(&self) -> [OsString; 4] {
+        [
+            "run".into(),
+            "--credentials-file".into(),
+            self.credentials.clone().into_os_string(),
+            self.tunnel_id.clone().into(),
+        ]
+    }
+}
+
+/// `api.shop` becomes `api-shop.<domain>`, or `api.shop.<domain>` without flattening.
+fn public_hostname(settings: &Settings, domain: &str, local_hostname: &str) -> String {
+    let flatten = settings.zones.get(domain).is_none_or(|zone| zone.flatten);
+    let name = if flatten {
+        crate::lan::label(local_hostname)
+    } else {
+        local_hostname
+            .strip_suffix(".localhost")
+            .unwrap_or(local_hostname)
+            .to_owned()
+    };
+    format!("{name}.{domain}")
+}
+
+fn origin_cert(settings: &Settings, domain: &str) -> Result<PathBuf, RunError> {
+    let home =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let path = match settings
+        .zones
+        .get(domain)
+        .and_then(|zone| zone.origin_cert.as_ref())
+    {
+        Some(path) => match (path.strip_prefix("~/"), &home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(path),
+        },
+        None => home
+            .map(|home| home.join(".cloudflared").join("cert.pem"))
+            .ok_or_else(|| failure("cannot locate cloudflared's origin certificate"))?,
+    };
+    if !path.is_file() {
+        return Err(failure(format!(
+            "no Cloudflare origin certificate for {domain} at {}; run `cloudflared tunnel login` and select {domain}, or set origin_cert under [cloudflare.zones.\"{domain}\"]",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
+fn cloudflared(settings: &Settings, cert: &std::path::Path) -> Vec<OsString> {
+    vec![
+        settings.binary.clone().into(),
+        "tunnel".into(),
+        "--no-autoupdate".into(),
+        "--origincert".into(),
+        cert.as_os_str().to_owned(),
+    ]
+}
+
+/// Runs a short cloudflared management command; its last output line is kept
+/// in the error because it explains refusals such as an existing DNS record.
+fn auxiliary(argv: &[OsString], settings: &Settings, context: &str) -> Result<(), RunError> {
+    let mut child = process::spawn_auxiliary(argv, Uuid::new_v4()).map_err(|_| {
+        failure("cloudflared is not executable; install it explicitly or set [cloudflare].binary")
+    })?;
+    let deadline = Instant::now() + Duration::from_secs(settings.startup_timeout_seconds);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.signal(ProcessSignal::Kill);
+            let _ = child.wait();
+            return Err(failure(format!("{context} (timed out)")));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    child.join_output();
+    if status == 0 {
+        return Ok(());
+    }
+    let output = child
+        .auxiliary_output
+        .lock()
+        .map(|output| String::from_utf8_lossy(&output).into_owned())
+        .unwrap_or_default();
+    let detail: String = output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+    Err(failure(if detail.is_empty() {
+        context.to_owned()
+    } else {
+        format!("{context}: {detail}")
+    }))
 }
 
 /// Check executable capabilities before reserving any application's routes/ports.
@@ -182,6 +434,12 @@ impl Tunnel {
         let global = crate::config::load_global().map_err(wrapped)?;
         let settings = &global.cloudflare;
         settings.validate().map_err(failure)?;
+        let named = config
+            .cloudflare_domain
+            .as_deref()
+            .or(settings.domain.as_deref())
+            .map(|domain| NamedTunnel::prepare(settings, domain, &config.hostname, store))
+            .transpose()?;
         let supervisor = process::read_process_identity(std::process::id())
             .ok_or_else(|| failure("cannot identify tunnel supervisor"))?;
         let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(wrapped)?;
@@ -246,7 +504,10 @@ impl Tunnel {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            let argv = command(settings, &registration, &directory);
+            let mut argv = command(settings, &registration, &directory);
+            if let Some(named) = &named {
+                argv.extend(named.run_arguments());
+            }
             drop(reservation);
             let child = process::spawn_auxiliary(&argv, id)?;
             let lease = Lease {
@@ -293,8 +554,13 @@ impl Tunnel {
                         pid.trim().parse::<u32>().ok()
                             == tunnel.child.as_ref().map(|child| child.pid)
                     });
+                let url = match &named {
+                    Some(named) => Some(format!("https://{}", named.hostname)),
+                    None if own_connection => discover(&tunnel.agent, registration.metrics_port)?,
+                    None => None,
+                };
                 if own_connection
-                    && let Some(url) = discover(&tunnel.agent, registration.metrics_port)?
+                    && let Some(url) = url
                     && ready(&tunnel.agent, registration.metrics_port)
                 {
                     let _operations = store.lock_operations()?;
@@ -310,8 +576,14 @@ impl Tunnel {
                         Ok(())
                     })?;
                     eprintln!(
-                        "nook: domain={} tunnel_url={} tunnel=connected (public, ephemeral, no SSE)",
-                        config.hostname, url
+                        "nook: domain={} tunnel_url={} tunnel=connected (public, {})",
+                        config.hostname,
+                        url,
+                        if named.is_some() {
+                            "stable named tunnel"
+                        } else {
+                            "ephemeral, no SSE"
+                        }
                     );
                     return Ok(url);
                 }
@@ -683,6 +955,50 @@ fn endpoint_ready(agent: &ureq::Agent, entry: &Registration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_tunnel_domains_are_lowercase_public_zones() {
+        for domain in ["example.com", "dev.example.co.uk", "my-site.fr"] {
+            assert!(validate_domain(domain).is_ok(), "{domain}");
+        }
+        for domain in [
+            "example",
+            "Example.com",
+            "app.localhost",
+            "printer.local",
+            "-bad.com",
+            "a..com",
+            "https://example.com",
+        ] {
+            assert!(validate_domain(domain).is_err(), "{domain}");
+        }
+    }
+    #[test]
+    fn named_tunnel_hostnames_are_flattened_unless_disabled() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            public_hostname(&settings, "example.com", "api.shop.localhost"),
+            "api-shop.example.com"
+        );
+        settings.zones.insert(
+            "example.com".into(),
+            Zone {
+                origin_cert: None,
+                flatten: false,
+            },
+        );
+        assert_eq!(
+            public_hostname(&settings, "example.com", "api.shop.localhost"),
+            "api.shop.example.com"
+        );
+        assert_eq!(
+            public_hostname(&settings, "example.com", "api.localhost"),
+            "api.example.com"
+        );
+        assert_eq!(
+            public_hostname(&settings, "other.com", "api.shop.localhost"),
+            "api-shop.other.com"
+        );
+    }
     #[test]
     fn public_url_has_exact_provider_boundary() {
         assert_eq!(

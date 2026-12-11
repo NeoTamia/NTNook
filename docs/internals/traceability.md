@@ -31,9 +31,9 @@ This matrix links product requirements to implementation tickets and checks trac
 | caddy-docker-proxy coexistence and restoration after reload | NOOK-48 | `docker/compose.caddy-docker-proxy.yaml`, label/reconciliation scenario |
 | Official/proxy Docker CI gate | NOOK-49 | `docker` job in `.github/workflows/ci.yml` |
 | Native `caddy.exe`, TCP Admin API, Windows trust store, and HTTP alias E2E | NOOK-50, NOOK-55 | `tests/windows_caddy_e2e.rs`; Windows `caddy::tests`; `windows` CI job |
-| Docker Desktop as a secondary Windows mode | NOOK-50, NOOK-56 | `docker/nook-config.windows.toml.example`, `docs/DOCKER.md`, existing Docker gate |
+| Docker Desktop as a secondary Windows mode | NOOK-50, NOOK-56 | `docker/nook-config.windows.toml.example`, `docs/caddy-docker.md`, existing Docker gate |
 | Windows ZIP, checksum, PowerShell installer/completion, and deferred self-update | NOOK-50, NOOK-54 | Windows build/publish jobs, installer parser validation, update tests |
-| Docker documentation and cross-platform matrix | NOOK-51, NOOK-50, NOOK-56 | `docs/DOCKER.md`, README, release notes, and YouTrack specification |
+| Docker documentation and cross-platform matrix | NOOK-51, NOOK-50, NOOK-56 | `docs/caddy-docker.md`, README, release notes, and YouTrack specification |
 | Preserved Host, forwarded headers, WebSocket, SSE, streaming, HTTP/2, 502, and upstream TLS | NOOK-41 | `tests/proxy_protocols.rs`; `tests/alias_tls.rs` |
 | Bash/Zsh completion plus native PowerShell completion | NOOK-52, NOOK-54 | `tests/cli_completions.rs`; Windows CI generates and parses the PowerShell script |
 | `nook update` replaces a GitHub binary after SHA-256 verification; a cached check warns when a newer version exists | post-MVP | `update::tests::*`, `cli_update` tests |
@@ -43,9 +43,9 @@ This matrix links product requirements to implementation tickets and checks trac
 | Version 2 multi-app manifests, member overrides and pre-spawn URL interpolation | NOOK-61, NOOK-70, NOOK-65 | `workspace_config::tests`, `workspace::tests`, `tests/workspace.rs` |
 | Native workspace process groups, prefixed logs, individual leases and group cleanup | NOOK-61, NOOK-66, NOOK-64 | `tests/workspace.rs`; existing single-app process tests |
 | Existing package wrappers join an inherited workspace session without duplicate routes or app launches | NOOK-78 | Session tests and `tests/workspace_runners.mjs` |
-| Root Turbo and Lerna commands preserve task orchestration and apply per-app environment | NOOK-79, NOOK-80 | `tests/workspace_runners.mjs` (real pinned runners, strict Turbo env, non-HTTP tasks and cleanup); `docs/WORKSPACES.md` |
-| Additional runner compatibility: pnpm, Bun, Vite Task/Vite dev and direct Nx; bounded moon system-task and Yarn node-modules checks | NOOK-81, NOOK-82, NOOK-83, NOOK-84, NOOK-85, NOOK-86, NOOK-87 | `tests/workspace_runners.mjs` (real pinned tools, filters, native error policy and crash recovery); Bun wrapper argv/fallback tests; `docs/WORKSPACES.md` |
-| Documentation for requirements, safeguards, troubleshooting, and out-of-scope items | NOOK-31, NOOK-43 | `README.md`, `RELEASE.md` |
+| Root Turbo and Lerna commands preserve task orchestration and apply per-app environment | NOOK-79, NOOK-80 | `tests/workspace_runners.mjs` (real pinned runners, strict Turbo env, non-HTTP tasks and cleanup); `docs/workspaces.md` |
+| Additional runner compatibility: pnpm, Bun, Vite Task/Vite dev and direct Nx; bounded moon system-task and Yarn node-modules checks | NOOK-81, NOOK-82, NOOK-83, NOOK-84, NOOK-85, NOOK-86, NOOK-87 | `tests/workspace_runners.mjs` (real pinned tools, filters, native error policy and crash recovery); Bun wrapper argv/fallback tests; `docs/workspaces.md` |
+| Documentation for requirements, safeguards, troubleshooting, and out-of-scope items | NOOK-31, NOOK-43 | `README.md`, `docs/` |
 | Linux and Windows gates compile, format, lint, run native Caddy integrations, and produce verifiable binaries | NOOK-34, NOOK-35, NOOK-38, NOOK-41, NOOK-43, NOOK-58 | `.github/workflows/ci-crate.yml`; both archives, SHA-256 files, installers and attestations through `.github/workflows/publish.yml` |
 
 ## Release gate
@@ -75,7 +75,7 @@ Integration tests are isolated in temporary directories, use Caddy `2.11.x`, ins
   four ports, sibling URLs, local/LAN routing, collisions and crash + prune.
   The shared config/identity tests run on Windows too; this process/network scenario
   is Unix-only. External tunnel provisioning is outside Nook; Funnel is excluded
-  from worktree mode. See `docs/WORKSPACES.md` for the network contract.
+  from worktree mode. See `docs/workspaces.md` for the network contract.
 
 ## Consumer agent skill
 
@@ -103,7 +103,7 @@ Integration tests are isolated in temporary directories, use Caddy `2.11.x`, ins
 - Native connector spawn, paths containing spaces and Job cleanup:
   `tests/windows_caddy_e2e.rs`, `tests/support/cloudflared_mock.rs`.
 - Opt-in Cloudflare HTTP and Vite WebSocket/HMR proof: `tests/cloudflare_live.py`.
-- User contract and exclusions: `docs/CLOUDFLARE.md`.
+- User contract and exclusions: `docs/exposure/cloudflare.md`.
 
 ## ngrok
 

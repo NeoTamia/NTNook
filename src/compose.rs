@@ -1466,7 +1466,8 @@ mod tests {
                     scheme: crate::state::Scheme::Http,
                     tls: false,
                     preserve_host: false,
-                    force: true
+                    force: true,
+                    follows: None,
                 }
             )
             .is_err()

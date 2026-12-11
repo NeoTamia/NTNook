@@ -43,7 +43,7 @@ resolves environment references:
 | --- | --- |
 | `${api.url}` | Public route, for example `https://api.shop.localhost` |
 | `${api.tunnel_url}` | Public Cloudflare URL (requires `tunnel = "cloudflare"` on that app) |
-| `${api.lan_url}` | LAN route, for example `http://api.shop.local` (requires LAN on that app) |
+| `${api.lan_url}` | LAN route, for example `http://api-shop.local` (requires LAN on that app) |
 | `${api.upstream}` | Actual application address, for example `http://127.0.0.1:41001` |
 | `${api.host}` | Application bind IP, for example `127.0.0.1` |
 | `${api.port}` | Actual allocated port, including any fallback |
@@ -399,7 +399,7 @@ their existing scope and preserve other worktrees.
 ### LAN and tunnels to Caddy
 
 Use `nook run --lan`, or `lan = true` on selected apps, with either native launches
-or an external runner. Caddy serves `http://api.agent-a.shop.local`, with a separate
+or an external runner. Caddy serves `http://api-agent-a-shop.local`, with a separate
 mDNS advertisement for each owned app. Each app receives `NOOK_LAN_URL`; use
 `${api.lan_url}` for browser-facing sibling configuration and `${api.upstream}`
 for local server-to-server requests. `${api.url}` continues to denote the local
@@ -432,7 +432,7 @@ the other worktree serving.
 Use `nook doctor --json` to inspect configuration and ownership without reconciling
 resources. `--deep` explicitly enables active network probes; local reachability
 does not prove container, LAN or external tunnel reachability. See the
-[diagnostic guide](DIAGNOSTICS.md). `status` still reconciles before reporting.
+[diagnostic guide](diagnostics.md). `status` still reconciles before reporting.
 ## Cloudflare Quick Tunnels
 
 Set `tunnel = "cloudflare"` on individual `[[apps]]` entries, or use
@@ -441,11 +441,11 @@ resolved before apps or the root runner start. `${api.tunnel_url}` can therefore
 be used in another app's environment. Each child also receives its own
 `NOOK_TUNNEL_URL`; joining wrappers must not override exposure options.
 Worktrees remain isolated. These are public, ephemeral URLs, without SSE support.
-See [the Cloudflare guide](CLOUDFLARE.md) for prerequisites and recovery.
+See [the Cloudflare guide](exposure/cloudflare.md) for prerequisites and recovery.
 
 ### ngrok
 
 Use `tunnel = "ngrok"` per app and `${api.tunnel_url}` for public references.
 Multiple selected ngrok apps require distinct explicit `ngrok_url` values.
 The root owns the agents in native and runner mode; members inherit URLs.
-See [ngrok tunnels](NGROK.md).
+See [ngrok tunnels](exposure/ngrok.md).

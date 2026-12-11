@@ -38,7 +38,11 @@ fn main() {
         .skip(1)
         .find(|argument| !argument.starts_with('-'))
         .cloned();
-    let scenarios: [(&str, fn()); 22] = [
+    let scenarios: [(&str, fn()); 23] = [
+        (
+            "funnel_alias_follows_a_restarted_run_on_the_same_port",
+            funnel_alias_follows_a_restarted_run_on_the_same_port,
+        ),
         (
             "funnel_run_exports_public_url_and_cleans_up",
             funnel_run_exports_public_url_and_cleans_up,
@@ -353,6 +357,41 @@ fn funnel_run_exports_public_url_and_cleans_up() {
     );
     assert_eq!(world.serve_config(), json!({}));
     assert!(world.caddy_routes_are_empty());
+}
+
+fn funnel_alias_follows_a_restarted_run_on_the_same_port() {
+    let world = World::new("follow");
+    let proxy = |world: &World| {
+        world.serve_config()["Web"][format!("{DNS_NAME}:443")]["Handlers"]["/"]["Proxy"].clone()
+    };
+    for (round, app_port) in [(0, "39201"), (1, "39202")] {
+        let marker = world.root.join(format!("web-{round}.json"));
+        let release = world.root.join(format!("release-{round}"));
+        let child = world
+            .nook_command(&["run", "--name", "web", "--app-port", app_port, "--"])
+            .args(world.child_arguments(&marker, 0, Some(&release)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_for(Duration::from_secs(30), || marker.exists());
+        if round == 0 {
+            let set = world.nook(&["alias", "set", "pub", "web", "--funnel", "--follow"]);
+            assert!(set.status.success(), "{}", describe(&set));
+        }
+        let expected = json!(format!("http://127.0.0.1:{app_port}"));
+        wait_for(Duration::from_secs(30), || proxy(&world) == expected);
+        assert_eq!(
+            world.registry_value()["aliases"]["pub.localhost"]["target"],
+            format!("http://127.0.0.1:{app_port}/")
+        );
+        File::create(&release).unwrap();
+        let output = wait_with_timeout(child, Duration::from_secs(30));
+        assert!(output.status.success(), "{}", describe(&output));
+    }
+    // The alias outlives its run; removing it withdraws the Funnel.
+    assert!(world.nook(&["alias", "remove", "pub"]).status.success());
+    assert_eq!(world.serve_config(), json!({}));
 }
 
 fn funnel_alias_restores_and_preserves_external_changes() {

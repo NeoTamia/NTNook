@@ -644,7 +644,7 @@ while all(child.poll() is None for child in children): time.sleep(.02)
             );
             assert_eq!(
                 reports[offset]["env"]["PEER_LAN"],
-                format!("http://frontend.{label}.project.local")
+                format!("http://frontend-{label}-project.local")
             );
             assert_eq!(
                 reports[offset]["env"]["PEER_PORT"],
@@ -654,10 +654,14 @@ while all(child.poll() is None for child in children): time.sleep(.02)
                 let host = format!("{app}.{label}.project");
                 assert_eq!(
                     reports[offset + index]["env"]["NOOK_LAN_URL"],
-                    format!("http://{host}.local")
+                    format!("http://{}.local", host.replace('.', "-"))
                 );
-                for suffix in ["localhost", "local"] {
-                    let response = get(&format!("{host}.{suffix}"));
+                for host in [
+                    format!("{host}.localhost"),
+                    format!("{}.local", host.replace('.', "-")),
+                    format!("{host}.local"),
+                ] {
+                    let response = get(&host);
                     assert!(response.contains(reports[offset + index]["cwd"].as_str().unwrap()));
                 }
             }

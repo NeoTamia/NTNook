@@ -1280,6 +1280,7 @@ impl Context {
             },
             tls: input.tls,
             preserve_host: input.preserve_host,
+            follows: None,
         });
         if registry.pending_operations.iter().any(|op| {
             pending_host(&op.kind) == Some(hostname.as_str())

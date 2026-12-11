@@ -772,7 +772,12 @@ pub(crate) fn child_command(
         .and_then(|value| url::Url::parse(value).ok())
         .and_then(|url| url.host_str().map(str::to_owned));
     // Vite-based servers already allow *.localhost. Add the exposed hostname.
-    let lan_hostname = config.lan.then(|| crate::lan::hostname(&config.hostname));
+    let lan_hostnames = if config.lan {
+        crate::lan::hostnames(&config.hostname)
+    } else {
+        Vec::new()
+    };
+    let lan_hostname = lan_hostnames.first().cloned();
     let tunnel_hostname = exposed
         .iter()
         .find(|(name, _)| name == crate::tunnel::URL_VARIABLE)
@@ -801,6 +806,8 @@ pub(crate) fn child_command(
     }
     if let Some(hostname) = &lan_hostname {
         environment.push(("NOOK_LAN_URL".into(), format!("http://{hostname}").into()));
+    }
+    for hostname in &lan_hostnames {
         let variable = "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS";
         if let Some((_, value)) = environment.iter_mut().find(|(name, _)| name == variable) {
             if value != hostname.as_str() {
@@ -834,7 +841,7 @@ pub(crate) fn child_command(
         for host in tunnel_hostname
             .iter()
             .chain(tailscale_hostname.iter())
-            .chain(lan_hostname.iter())
+            .chain(lan_hostnames.iter())
         {
             if !hosts.contains(host) {
                 hosts.push(host.clone());
@@ -3168,6 +3175,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: true,
+            follows: None,
         };
         store
             .mutate(|registry| {
@@ -5153,6 +5161,7 @@ sys.exit(3)
             tunnel: false,
             ngrok: false,
             ngrok_url: None,
+            cloudflare_domain: None,
             worktree: None,
             hostname: "api.localhost".into(),
             command: command.into_iter().map(OsString::from).collect(),

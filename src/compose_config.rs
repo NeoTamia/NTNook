@@ -188,6 +188,7 @@ pub(crate) fn endpoints(
                         scheme: Scheme::Http,
                         tls: boolean("tls")?,
                         preserve_host: boolean("preserve-host")?,
+                        follows: None,
                     },
                 },
             );

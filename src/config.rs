@@ -152,6 +152,7 @@ pub(crate) struct ProjectConfig {
     tls: Option<bool>,
     tunnel: Option<TunnelChoice>,
     ngrok_url: Option<String>,
+    cloudflare_domain: Option<String>,
     tailscale: Option<bool>,
     funnel: Option<bool>,
     lan: Option<bool>,
@@ -232,6 +233,7 @@ pub(crate) struct ResolvedRunConfig {
     pub(crate) tunnel: bool,
     pub(crate) ngrok: bool,
     pub(crate) ngrok_url: Option<String>,
+    pub(crate) cloudflare_domain: Option<String>,
     pub(crate) worktree: Option<crate::worktree::Identity>,
     pub(crate) hostname: String,
     pub(crate) command: Vec<OsString>,
@@ -484,6 +486,7 @@ pub(crate) fn merge_project(
         command: local.command.or(base.command),
         tls: local.tls.or(base.tls),
         ngrok_url: local.ngrok_url.or(base.ngrok_url),
+        cloudflare_domain: local.cloudflare_domain.or(base.cloudflare_domain),
         tunnel: local.tunnel.or(base.tunnel),
         tailscale: local.tailscale.or(base.tailscale),
         funnel: local.funnel.or(base.funnel),
@@ -521,6 +524,7 @@ pub(crate) fn merge_run(
         tls: None,
         tunnel: None,
         ngrok_url: None,
+        cloudflare_domain: None,
         tailscale: None,
         funnel: None,
         lan: None,
@@ -538,6 +542,7 @@ pub(crate) fn merge_run(
         "tls",
         "tunnel",
         "ngrok_url",
+        "cloudflare_domain",
         "tailscale",
         "funnel",
         "lan",
@@ -564,6 +569,7 @@ pub(crate) fn merge_run(
         ("tls", arguments.no_tls),
         ("tunnel", arguments.tunnel.is_some() || arguments.no_tunnel),
         ("ngrok_url", arguments.ngrok_url.is_some()),
+        ("cloudflare_domain", arguments.cloudflare_domain.is_some()),
         (
             "tailscale",
             arguments.tailscale || arguments.funnel || arguments.no_tailscale,
@@ -633,6 +639,25 @@ pub(crate) fn merge_run(
             reason,
         })?;
     }
+    let cloudflare = choice == TunnelChoice::Cloudflare;
+    let cloudflare_domain = arguments
+        .cloudflare_domain
+        .clone()
+        .or(project.cloudflare_domain)
+        .filter(|_| cloudflare);
+    if arguments.cloudflare_domain.is_some() && !cloudflare {
+        return Err(Error::InvalidGlobal {
+            field: "cloudflare_domain",
+            reason: "--cloudflare-domain requires --tunnel cloudflare or tunnel='cloudflare'"
+                .into(),
+        });
+    }
+    if let Some(domain) = &cloudflare_domain {
+        crate::tunnel::validate_domain(domain).map_err(|reason| Error::InvalidGlobal {
+            field: "cloudflare_domain",
+            reason,
+        })?;
+    }
     if !tunnel
         && command
             .iter()
@@ -667,6 +692,7 @@ pub(crate) fn merge_run(
         tunnel,
         ngrok,
         ngrok_url,
+        cloudflare_domain,
         worktree,
         hostname,
         command,
@@ -1580,6 +1606,7 @@ mod tests {
             provenance: Default::default(),
             tunnel: None,
             ngrok_url: None,
+            cloudflare_domain: None,
             worktree: None,
             format_version: 1,
             name: Some("project".into()),

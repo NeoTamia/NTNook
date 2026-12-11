@@ -1251,6 +1251,7 @@ mod tests {
                             tunnel: false,
                             ngrok: false,
                             ngrok_url: None,
+                            cloudflare_domain: None,
                             worktree: None,
                             hostname: format!("{id}.demo.localhost"),
                             command: argv.iter().map(OsString::from).collect(),
@@ -1593,6 +1594,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         fixture
             .store
@@ -1780,6 +1782,7 @@ mod tests {
                 scheme: Scheme::Http,
                 tls: true,
                 preserve_host: false,
+                follows: None,
             };
             fixture
                 .store

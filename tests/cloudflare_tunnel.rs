@@ -21,6 +21,13 @@ if '--version' in args:
  print('cloudflared version 2026.10.7');sys.exit(0)
 if '--help' in args:
  print('--metrics --pidfile --url --origin-server-name --origin-ca-pool --http-host-header --protocol');sys.exit(0)
+if 'create' in args or 'route' in args:
+ with (pathlib.Path(args[0]).parent/'management.jsonl').open('a') as log: log.write(json.dumps(args)+'\n')
+ if 'route' in args and os.environ.get('NOOK_FAKE_MODE')=='dns-conflict':
+  print('Failed to add route: An A, AAAA, or CNAME record with that host already exists.');sys.exit(1)
+ if 'create' in args:
+  pathlib.Path(args[args.index('--credentials-file')+1]).write_text(json.dumps({'AccountTag':'a','TunnelSecret':'s','TunnelID':'11111111-2222-3333-4444-555555555555'}))
+ sys.exit(0)
 root=pathlib.Path(args[args.index('--config')+1]).parent
 (root/'argv.json').write_text(json.dumps(args))
 (root/'env.json').write_text(json.dumps({k:v for k,v in os.environ.items() if k.startswith('TUNNEL_')}))
@@ -464,6 +471,146 @@ fn quick_tunnel_routes_tls_and_recovers_without_leaking_ownership() {
             after["apps"]["http"]["servers"][name]["routes"],
             server["routes"]
         );
+    }
+}
+#[test]
+fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
+    if isolated("named_tunnel_uses_a_stable_hostname_on_the_configured_domain") {
+        return;
+    }
+    let c = fixture();
+    let root = c.root();
+    let cert = root.join("cert.pem");
+    fs::write(&cert, "not a real certificate").unwrap();
+    let config_path = root.join("config/nook/config.toml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str(&format!(
+        "domain = \"example.test\"\n[cloudflare.zones.\"example.test\"]\norigin_cert = {:?}\n[cloudflare.zones.\"missing.test\"]\norigin_cert = \"/nonexistent/cert.pem\"\n",
+        cert.to_str().unwrap()
+    ));
+    fs::write(&config_path, config).unwrap();
+    let tunnel_id = "11111111-2222-3333-4444-555555555555";
+    for _ in 0..2 {
+        let _ = fs::remove_file(root.join("app-env.json"));
+        let mut child = Running(
+            nook(root)
+                .args([
+                    "run",
+                    "--name",
+                    "web.feature",
+                    "--tunnel",
+                    "cloudflare",
+                    "--",
+                    "python3",
+                    "app.py",
+                ])
+                .stderr(fs::File::create(root.join("nook.log")).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !root.join("app-env.json").exists() {
+            assert!(
+                Instant::now() < deadline && child.0.try_wait().unwrap().is_none(),
+                "{}",
+                fs::read_to_string(root.join("nook.log")).unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        let env: Value =
+            serde_json::from_slice(&fs::read(root.join("app-env.json")).unwrap()).unwrap();
+        assert_eq!(env["NOOK_TUNNEL_URL"], "https://web-feature.example.test");
+        let registry = state(root);
+        let id = registry["tunnels"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        let directory = root.join(format!("state/nook/tunnel-{id}"));
+        let argv: Vec<String> =
+            serde_json::from_slice(&fs::read(directory.join("argv.json")).unwrap()).unwrap();
+        let run = argv.iter().position(|arg| arg == "run").unwrap();
+        assert_eq!(argv[run + 1], "--credentials-file");
+        assert!(argv[run + 2].ends_with("config/nook/cloudflare/web-feature.example.test.json"));
+        assert_eq!(argv[run + 3], tunnel_id);
+        let technical = format!("tunnel-{}.localhost", id.replace('-', ""));
+        let response = Command::new("curl")
+            .args([
+                "--silent",
+                "--fail",
+                "--noproxy",
+                "*",
+                "--resolve",
+                &format!("{technical}:443:127.0.0.1"),
+                "--cacert",
+            ])
+            .arg(directory.join("caddy-root.pem"))
+            .arg(format!("https://{technical}/"))
+            .output()
+            .unwrap();
+        assert!(response.status.success());
+        let headers: Value = serde_json::from_slice(&response.stdout).unwrap();
+        assert_eq!(headers["Host"], "web-feature.example.test");
+        assert!(
+            nook(root)
+                .args(["stop", "web.feature"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        until(|| child.0.try_wait().unwrap().is_some());
+    }
+    // The tunnel is created once and reused; its DNS route is checked each run.
+    let calls: Vec<Vec<String>> = fs::read_to_string(root.join("management.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let creates: Vec<_> = calls
+        .iter()
+        .filter(|call| call.contains(&"create".into()))
+        .collect();
+    let routes: Vec<_> = calls
+        .iter()
+        .filter(|call| call.contains(&"route".into()))
+        .collect();
+    assert_eq!(creates.len(), 1, "{calls:?}");
+    assert_eq!(routes.len(), 2, "{calls:?}");
+    assert!(creates[0].contains(&cert.to_str().unwrap().to_owned()));
+    assert!(creates[0].contains(&"nook-web-feature-example-test".to_owned()));
+    assert!(routes[0].ends_with(&[tunnel_id.to_owned(), "web-feature.example.test".to_owned()]));
+
+    // A refused DNS route and a missing certificate fail before the app starts.
+    let _ = fs::remove_file(root.join("app-env.json"));
+    for (domain, mode, message) in [
+        ("example.test", "dns-conflict", "already exists"),
+        ("missing.test", "ok", "cloudflared tunnel login"),
+    ] {
+        let output = nook(root)
+            .args([
+                "run",
+                "--name",
+                "other",
+                "--tunnel",
+                "cloudflare",
+                "--cloudflare-domain",
+                domain,
+                "--",
+                "python3",
+                "app.py",
+            ])
+            .env("NOOK_FAKE_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!root.join("app-env.json").exists());
     }
 }
 #[test]

@@ -207,7 +207,7 @@ paginated like MCP (first 100 entries); use MCP's cursor for additional pages.
 JSON exit codes are 0 for success, 1 for a domain failure or status health `error`,
 and 2 for invalid CLI arguments. Status's read-only CLI uses full diagnostics.
 
-The [portable agent skill](AGENT_USAGE.md) can use these optional interfaces after
+The [portable agent skill](agents.md) can use these optional interfaces after
 checking installed capabilities. An agent should inspect status, resolve the URL,
 launch `nook run` in its shell if needed, then observe the registered resource.
 The CLI `nook doctor` also observes Compose ownership without calling Docker. V1 has no

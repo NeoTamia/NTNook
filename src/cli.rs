@@ -102,6 +102,9 @@ pub(crate) struct InitArgs {
     /// Reserved ngrok HTTPS URL; omitted uses the account dev domain.
     #[arg(long)]
     pub(crate) ngrok_url: Option<String>,
+    /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
+    #[arg(long)]
+    pub(crate) cloudflare_domain: Option<String>,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -257,6 +260,9 @@ pub(crate) struct RunArgs {
     /// Reserved ngrok HTTPS URL; omitted uses the account dev domain.
     #[arg(long)]
     pub(crate) ngrok_url: Option<String>,
+    /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
+    #[arg(long)]
+    pub(crate) cloudflare_domain: Option<String>,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -346,7 +352,7 @@ pub(crate) enum AliasCommand {
 pub(crate) struct AliasSetArgs {
     /// Stable route name; `.localhost` is appended automatically.
     pub(crate) name: String,
-    /// Upstream port or absolute HTTP(S) URL.
+    /// Upstream port, absolute HTTP(S) URL, or the name of a running Nook route.
     pub(crate) target: String,
     /// Expose the alias over HTTP instead of HTTPS.
     #[arg(long)]
@@ -360,6 +366,9 @@ pub(crate) struct AliasSetArgs {
     /// Pass the requested `.localhost` Host header to the upstream.
     #[arg(long)]
     pub(crate) preserve_host: bool,
+    /// Keep following the named run's port when it restarts.
+    #[arg(long)]
+    pub(crate) follow: bool,
     /// Replace an existing Nook-owned route.
     #[arg(long)]
     pub(crate) force: bool,
@@ -716,6 +725,15 @@ fn project_config_template(arguments: &InitArgs, directory: &Path) -> crate::Res
         }
         contents.push_str(&format!("ngrok_url = {}\n", toml_string(url)));
     }
+    if let Some(domain) = &arguments.cloudflare_domain {
+        crate::tunnel::validate_domain(domain).map_err(io::Error::other)?;
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(
+                io::Error::other("--cloudflare-domain requires --tunnel cloudflare").into(),
+            );
+        }
+        contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
+    }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
             "tunnel = {}\n",
@@ -799,6 +817,15 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
             return Err(io::Error::other("--ngrok-url requires --tunnel ngrok").into());
         }
         contents.push_str(&format!("ngrok_url = {}\n", toml_string(url)));
+    }
+    if let Some(domain) = &arguments.cloudflare_domain {
+        crate::tunnel::validate_domain(domain).map_err(io::Error::other)?;
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(
+                io::Error::other("--cloudflare-domain requires --tunnel cloudflare").into(),
+            );
+        }
+        contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
     }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
@@ -939,6 +966,19 @@ fn completions_command(arguments: CompletionsArgs, output: &mut impl Write) -> i
     let mut command = Cli::command();
     command.set_bin_name("nook");
     command.build();
+    // Dynamic scripts must not treat real subcommands as `nook <name> run` shortcuts.
+    let subcommands: Vec<_> = command
+        .get_subcommands()
+        .flat_map(|subcommand| {
+            std::iter::once(subcommand.get_name()).chain(subcommand.get_all_aliases())
+        })
+        .collect();
+    let shell_subcommands = subcommands.join("|");
+    let powershell_subcommands = subcommands
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     if arguments.shell == CompletionShell::PowerShell {
         let mut generated = Vec::new();
         shell.try_generate(&command, &mut generated)?;
@@ -951,13 +991,24 @@ fn completions_command(arguments: CompletionsArgs, output: &mut impl Write) -> i
                 "PowerShell completion template has an unsupported layout",
             )
         })?;
-        generated.insert_str(position, POWERSHELL_DYNAMIC_COMPLETION);
+        generated.insert_str(
+            position,
+            &POWERSHELL_DYNAMIC_COMPLETION.replace("__NOOK_SUBCOMMANDS__", &powershell_subcommands),
+        );
         return output.write_all(generated.as_bytes());
     }
     shell.try_generate(&command, output)?;
     match shell {
-        Shell::Bash => output.write_all(BASH_DYNAMIC_COMPLETION.as_bytes()),
-        Shell::Zsh => output.write_all(ZSH_DYNAMIC_COMPLETION.as_bytes()),
+        Shell::Bash => output.write_all(
+            BASH_DYNAMIC_COMPLETION
+                .replace("__NOOK_SUBCOMMANDS__", &shell_subcommands)
+                .as_bytes(),
+        ),
+        Shell::Zsh => output.write_all(
+            ZSH_DYNAMIC_COMPLETION
+                .replace("__NOOK_SUBCOMMANDS__", &shell_subcommands)
+                .as_bytes(),
+        ),
         _ => Ok(()),
     }
 }
@@ -1152,7 +1203,7 @@ _nook_dynamic() {
     fi
 
     case "$subcommand" in
-        init|run|compose|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
+        __NOOK_SUBCOMMANDS__|-*) ;;
         *)
             if (( COMP_CWORD == command_index + 1 )); then
                 _nook_dynamic_word run "$current"
@@ -1314,7 +1365,7 @@ _nook_dynamic() {
     fi
 
     case "$subcommand" in
-        init|run|compose|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
+        __NOOK_SUBCOMMANDS__|-*) ;;
         *)
             (( CURRENT == command_index + 1 )) && _nook_dynamic_word run "$current"
             ;;
@@ -1402,10 +1453,7 @@ const POWERSHELL_DYNAMIC_COMPLETION: &str = r#"
                 $wordToComplete -notin @('set', 'remove', 'list', 'help')) {
                 $dynamicKind = 'aliases'
             }
-        } elseif ($subcommand -notin @(
-            'init', 'run', 'compose', 'list', 'status', 'prune', 'tailscale', 'ca', 'config',
-            'completions', 'update', 'help'
-        ) -and $currentIndex -eq $commandIndex + 1 -and
+        } elseif ($subcommand -notin @(__NOOK_SUBCOMMANDS__) -and $currentIndex -eq $commandIndex + 1 -and
             'run'.StartsWith($wordToComplete)) {
             $completions += [CompletionResult]::new(
                 'run', 'run', [CompletionResultType]::ParameterValue,
@@ -1685,6 +1733,9 @@ fn run_command(
                     "nook: lan_url=http://{}",
                     crate::lan::hostname(&running.hostname)
                 )?;
+                if let Some(alternate) = crate::lan::alternate_hostname(&running.hostname) {
+                    writeln!(errors, "nook: lan_alt_url=http://{alternate}")?;
+                }
                 match crate::lan::addresses() {
                     Ok(addresses) if !addresses.is_empty() => {
                         for address in addresses {
@@ -1722,6 +1773,7 @@ fn run_command(
                     writeln!(errors, "warning: {warning}")?;
                 }
             }
+            refresh_following_aliases(&store, routes, &running.hostname, errors)?;
             let _ready = running.wait_for_readiness(&store, |warning| {
                 let _ = writeln!(errors, "warning: {warning}");
             })?;
@@ -1817,6 +1869,13 @@ fn run_workspace_command(
                     app.app.id,
                     crate::lan::hostname(&config.hostname)
                 )?;
+                if let Some(alternate) = crate::lan::alternate_hostname(&config.hostname) {
+                    writeln!(
+                        errors,
+                        "nook: app={} lan_alt_url=http://{alternate}",
+                        app.app.id
+                    )?;
+                }
             }
             if let Some(path) = &config.ignored_local_config {
                 writeln!(
@@ -1835,7 +1894,15 @@ fn run_workspace_command(
             }
             return Ok(outcome.exit_code);
         }
+        let hostnames: Vec<_> = prepared
+            .apps
+            .iter()
+            .map(|app| app.app.config.hostname.clone())
+            .collect();
         let mut running = prepared.start(&store, routes)?;
+        for hostname in &hostnames {
+            refresh_following_aliases(&store, routes, hostname, errors)?;
+        }
         for (id, app) in &running.apps {
             if let Some(warning) = &app.warning {
                 let _ = writeln!(errors, "warning: [{id}] {warning}");
@@ -1907,7 +1974,12 @@ fn set_alias_command(
     errors: &mut impl Write,
 ) -> crate::Result<()> {
     let hostname = crate::config::normalize_hostname(&arguments.name)?;
-    let upstream = crate::caddy::normalize_upstream(&arguments.target)?;
+    let store = crate::state::Store::new(crate::state::state_path()?);
+    let (target, run) = resolve_alias_target(&arguments.target, &store.load()?)?;
+    if arguments.follow && run.is_none() {
+        return Err(io::Error::other("--follow requires the name of a running Nook run").into());
+    }
+    let upstream = crate::caddy::normalize_upstream(&target)?;
     let scheme = match upstream.url.scheme() {
         "https" => crate::state::Scheme::Https,
         _ => crate::state::Scheme::Http,
@@ -1919,8 +1991,8 @@ fn set_alias_command(
         tls: !arguments.no_tls,
         preserve_host: arguments.preserve_host,
         force: arguments.force,
+        follows: run.filter(|_| arguments.follow),
     };
-    let store = crate::state::Store::new(crate::state::state_path()?);
     let tailscale = (arguments.tailscale || arguments.funnel)
         .then(crate::tailscale::Client::from_environment)
         .map(|client| client.with_funnel(arguments.funnel));
@@ -1970,6 +2042,54 @@ fn set_alias_command(
     })
 }
 
+/// Resolves an alias target naming a Nook route (`api`, `api.localhost` or
+/// `https://api.localhost`) to that route's current upstream. Tailscale Serve
+/// cannot proxy to a `.localhost` name, and Caddy should not loop through itself.
+/// Ports and other URLs are returned unchanged. The second value is the run
+/// hostname when the target named a run, which `--follow` records.
+fn resolve_alias_target(
+    target: &str,
+    registry: &crate::state::Registry,
+) -> crate::Result<(String, Option<String>)> {
+    let unchanged = || Ok((target.to_owned(), None));
+    if target.bytes().all(|byte| byte.is_ascii_digit()) {
+        return unchanged();
+    }
+    let is_url = target.contains("://");
+    let name = target
+        .strip_prefix("https://")
+        .or_else(|| target.strip_prefix("http://"))
+        .unwrap_or(target);
+    let name = name.strip_suffix('/').unwrap_or(name);
+    if is_url && (name.len() == target.len() || !name.ends_with(".localhost")) {
+        return unchanged();
+    }
+    let Ok(hostname) = crate::config::normalize_hostname(name) else {
+        return unchanged();
+    };
+    let upstream = registry
+        .leases
+        .values()
+        .find(|lease| lease.hostname == hostname)
+        .map(|lease| (lease.target.clone(), Some(hostname.clone())))
+        .or_else(|| {
+            registry
+                .aliases
+                .values()
+                .find(|alias| alias.hostname == hostname)
+                .map(|alias| (alias.target.clone(), None))
+        });
+    match upstream {
+        Some(upstream) => Ok(upstream),
+        // An explicit URL keeps its previous meaning when no route matches.
+        None if is_url => unchanged(),
+        None => Err(io::Error::other(format!(
+            "no Nook run or alias named {hostname}; start it first or pass a port or URL"
+        ))
+        .into()),
+    }
+}
+
 fn remove_alias_command(
     arguments: AliasRemoveArgs,
     global: &crate::config::GlobalConfig,
@@ -2001,7 +2121,88 @@ fn remove_alias_command(
 fn list_alias_command(output: &mut impl Write) -> crate::Result<()> {
     let store = crate::state::Store::new(crate::state::state_path()?);
     for alias in crate::reconcile::list_aliases(&store)? {
-        writeln!(output, "{} -> {}", alias.hostname, alias.target)?;
+        write!(output, "{} -> {}", alias.hostname, alias.target)?;
+        if let Some(run) = &alias.follows {
+            write!(output, " (follows {run})")?;
+        }
+        writeln!(output)?;
+    }
+    Ok(())
+}
+
+/// Re-points aliases set with `--follow` at a run's current upstream. Failures
+/// are warnings: the run itself must not fail because of an alias.
+fn refresh_following_aliases(
+    store: &crate::state::Store,
+    routes: &mut impl crate::reconcile::RouteBackend,
+    hostname: &str,
+    errors: &mut impl Write,
+) -> io::Result<()> {
+    let Ok(registry) = store.load() else {
+        return Ok(());
+    };
+    let Some(target) = registry
+        .leases
+        .values()
+        .find(|lease| lease.hostname == hostname)
+        .and_then(|lease| crate::caddy::normalize_upstream(&lease.target).ok())
+        .map(|upstream| upstream.url.to_string())
+    else {
+        return Ok(());
+    };
+    for alias in registry
+        .aliases
+        .values()
+        .filter(|alias| alias.follows.as_deref() == Some(hostname) && alias.target != target)
+    {
+        match retarget_alias(store, routes, alias, &target) {
+            Ok(()) => writeln!(
+                errors,
+                "nook: alias {} -> {target} (follow)",
+                alias.hostname
+            )?,
+            Err(error) => writeln!(
+                errors,
+                "warning: cannot update alias {}: {error}",
+                alias.hostname
+            )?,
+        }
+    }
+    Ok(())
+}
+
+fn retarget_alias(
+    store: &crate::state::Store,
+    routes: &mut impl crate::reconcile::RouteBackend,
+    alias: &crate::state::Alias,
+    target: &str,
+) -> crate::Result<()> {
+    let _operations = store.lock_operations()?;
+    routes
+        .ensure(&crate::reconcile::RouteSpec {
+            public_host: None,
+            lan: false,
+            owner_id: alias.id,
+            hostname: alias.hostname.clone(),
+            target: target.to_owned(),
+            scheme: alias.scheme,
+            tls: alias.tls,
+            replace_existing: false,
+            preserve_host: alias.preserve_host,
+        })
+        .map_err(crate::reconcile::AliasError::Route)?;
+    let exposed = store.mutate(|registry| {
+        if let Some(stored) = registry.aliases.values_mut().find(|a| a.id == alias.id) {
+            stored.target = target.to_owned();
+        }
+        Ok(registry
+            .tailscale
+            .registrations
+            .values()
+            .any(|registration| registration.owner_id == alias.id))
+    })?;
+    if exposed {
+        crate::tailscale::Client::from_environment().retarget(store, alias.id, target)?;
     }
     Ok(())
 }
@@ -2575,25 +2776,10 @@ fn normalize_shortcuts(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsS
 }
 
 fn is_command(value: &OsStr) -> bool {
-    [
-        "mcp",
-        "url",
-        "init",
-        "run",
-        "compose",
-        "alias",
-        "list",
-        "status",
-        "stop",
-        "prune",
-        "tailscale",
-        "ca",
-        "config",
-        "completions",
-        "update",
-    ]
-    .iter()
-    .any(|command| value == OsStr::new(command))
+    value == "help"
+        || value
+            .to_str()
+            .is_some_and(|name| Cli::command().find_subcommand(name).is_some())
 }
 
 fn is_alias_command(value: &OsStr) -> bool {
@@ -2734,6 +2920,7 @@ fn tunnel_command(
                 tunnel: true,
                 ngrok: true,
                 ngrok_url,
+                cloudflare_domain: None,
                 worktree: None,
                 hostname,
                 command: Vec::new(),
@@ -2990,6 +3177,74 @@ mod tests {
             panic!("expected run command");
         };
         assert_eq!(run.command[1].as_bytes(), argument.as_bytes());
+    }
+
+    #[test]
+    fn alias_targets_resolve_nook_routes_to_their_upstream() {
+        use crate::state::{Lease, LeaseState, Registry, Scheme};
+        let mut registry = Registry::empty();
+        let id = uuid::Uuid::new_v4();
+        registry.leases.insert(
+            id,
+            Lease {
+                worktree: None,
+                group_id: None,
+                workspace_supervisor: None,
+                lan: false,
+                id,
+                hostname: "web.wt.localhost".into(),
+                target: "http://127.0.0.1:40425".into(),
+                scheme: Scheme::Http,
+                tls: true,
+                pid: 1,
+                pgid: 1,
+                process_start_time_ticks: 1,
+                state: LeaseState::Ready,
+            },
+        );
+        for target in [
+            "web.wt",
+            "web.wt.localhost",
+            "WEB.wt.localhost",
+            "https://web.wt.localhost",
+            "http://web.wt.localhost/",
+        ] {
+            assert_eq!(
+                super::resolve_alias_target(target, &registry).unwrap(),
+                (
+                    "http://127.0.0.1:40425".to_owned(),
+                    Some("web.wt.localhost".to_owned())
+                ),
+                "{target}"
+            );
+        }
+        for target in [
+            "3000",
+            "http://127.0.0.1:3000",
+            "https://other.localhost",
+            "https://web.wt.localhost:8443",
+            "localhost:3000",
+        ] {
+            assert_eq!(
+                super::resolve_alias_target(target, &registry).unwrap(),
+                (target.to_owned(), None)
+            );
+        }
+        assert!(super::resolve_alias_target("missing", &registry).is_err());
+    }
+
+    #[test]
+    fn run_shortcut_does_not_capture_real_subcommands() {
+        for command in ["help", "doctor", "tunnel", "mcp", "url"] {
+            let normalized =
+                super::normalize_shortcuts(["nook", command, "run"].map(OsString::from));
+            assert_eq!(normalized[1], command, "{command} became a run name");
+        }
+        let normalized = super::normalize_shortcuts(["nook", "api", "run"].map(OsString::from));
+        assert_eq!(
+            normalized[1..4],
+            ["run", "--name", "api"].map(OsString::from)
+        );
     }
 
     #[test]
@@ -3266,6 +3521,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         registry.aliases.insert(alias.hostname.clone(), alias);
         let mut output = Vec::new();
@@ -3325,6 +3581,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: false,
             preserve_host: false,
+            follows: None,
         };
         let local = Alias {
             id: Uuid::new_v4(),
@@ -3392,6 +3649,7 @@ mod tests {
             scheme: Scheme::Http,
             tls: true,
             preserve_host: false,
+            follows: None,
         };
         registry.aliases.insert(alias.hostname.clone(), alias);
         let inspection = crate::caddy::ManagedInspection {

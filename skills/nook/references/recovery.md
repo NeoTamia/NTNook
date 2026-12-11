@@ -80,12 +80,12 @@ leave an explicitly configured application bind address unchanged.
   to a run or workspace. Install cloudflared explicitly and keep Caddy/CA setup.
   Nook owns connector cleanup; local development remains available after connector
   failure. Quick Tunnels do not support SSE. For configuration, URL interpolation
-  or recovery, read the [Quick Tunnel contract](https://github.com/NeoTamia/NTNook/blob/dev/docs/CLOUDFLARE.md).
+  or recovery, read the [Quick Tunnel contract](https://github.com/NeoTamia/NTNook/blob/dev/docs/exposure/cloudflare.md).
 - **ngrok:** `--tunnel ngrok` exposes runs/workspaces using an existing ngrok
   account. Public traffic goes directly to the loopback app, bypassing Caddy
   middleware. Local development remains available after connector failure.
   For stable URLs, multiple apps, alias exposure or cleanup, read the
-  [ngrok contract](https://github.com/NeoTamia/NTNook/blob/dev/docs/NGROK.md).
+  [ngrok contract](https://github.com/NeoTamia/NTNook/blob/dev/docs/exposure/ngrok.md).
 - **Other external tunnels to Caddy:** configured outside Nook. Preserve the selected
   app Host/routing key; `.localhost` resolves at the client and `.local` mDNS
   does not automatically cross the tunnel. Do not create DNS/tunnel endpoints.
