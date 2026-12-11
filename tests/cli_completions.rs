@@ -321,6 +321,11 @@ fn bash_completion_proposes_dynamic_names_for_stop_and_alias_remove() {
         ("nook a", "1", "alias\napi\n"),
         ("nook alias d", "2", "docs\n"),
         ("nook alias --caddy-socket /tmp/caddy.sock d", "4", "docs\n"),
+        // Real subcommands are not `nook <name> run` shortcuts.
+        ("nook doctor r", "2", "\n"),
+        ("nook tunnel r", "2", "\n"),
+        ("nook url r", "2", "\n"),
+        ("nook mcp r", "2", "\n"),
     ] {
         let output = Command::new("bash")
             .env("PATH", &path)

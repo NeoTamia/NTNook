@@ -939,6 +939,19 @@ fn completions_command(arguments: CompletionsArgs, output: &mut impl Write) -> i
     let mut command = Cli::command();
     command.set_bin_name("nook");
     command.build();
+    // Dynamic scripts must not treat real subcommands as `nook <name> run` shortcuts.
+    let subcommands: Vec<_> = command
+        .get_subcommands()
+        .flat_map(|subcommand| {
+            std::iter::once(subcommand.get_name()).chain(subcommand.get_all_aliases())
+        })
+        .collect();
+    let shell_subcommands = subcommands.join("|");
+    let powershell_subcommands = subcommands
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     if arguments.shell == CompletionShell::PowerShell {
         let mut generated = Vec::new();
         shell.try_generate(&command, &mut generated)?;
@@ -951,13 +964,24 @@ fn completions_command(arguments: CompletionsArgs, output: &mut impl Write) -> i
                 "PowerShell completion template has an unsupported layout",
             )
         })?;
-        generated.insert_str(position, POWERSHELL_DYNAMIC_COMPLETION);
+        generated.insert_str(
+            position,
+            &POWERSHELL_DYNAMIC_COMPLETION.replace("__NOOK_SUBCOMMANDS__", &powershell_subcommands),
+        );
         return output.write_all(generated.as_bytes());
     }
     shell.try_generate(&command, output)?;
     match shell {
-        Shell::Bash => output.write_all(BASH_DYNAMIC_COMPLETION.as_bytes()),
-        Shell::Zsh => output.write_all(ZSH_DYNAMIC_COMPLETION.as_bytes()),
+        Shell::Bash => output.write_all(
+            BASH_DYNAMIC_COMPLETION
+                .replace("__NOOK_SUBCOMMANDS__", &shell_subcommands)
+                .as_bytes(),
+        ),
+        Shell::Zsh => output.write_all(
+            ZSH_DYNAMIC_COMPLETION
+                .replace("__NOOK_SUBCOMMANDS__", &shell_subcommands)
+                .as_bytes(),
+        ),
         _ => Ok(()),
     }
 }
@@ -1152,7 +1176,7 @@ _nook_dynamic() {
     fi
 
     case "$subcommand" in
-        init|run|compose|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
+        __NOOK_SUBCOMMANDS__|-*) ;;
         *)
             if (( COMP_CWORD == command_index + 1 )); then
                 _nook_dynamic_word run "$current"
@@ -1314,7 +1338,7 @@ _nook_dynamic() {
     fi
 
     case "$subcommand" in
-        init|run|compose|alias|list|status|stop|prune|tailscale|ca|config|completions|update|help|-*) ;;
+        __NOOK_SUBCOMMANDS__|-*) ;;
         *)
             (( CURRENT == command_index + 1 )) && _nook_dynamic_word run "$current"
             ;;
@@ -1402,10 +1426,7 @@ const POWERSHELL_DYNAMIC_COMPLETION: &str = r#"
                 $wordToComplete -notin @('set', 'remove', 'list', 'help')) {
                 $dynamicKind = 'aliases'
             }
-        } elseif ($subcommand -notin @(
-            'init', 'run', 'compose', 'list', 'status', 'prune', 'tailscale', 'ca', 'config',
-            'completions', 'update', 'help'
-        ) -and $currentIndex -eq $commandIndex + 1 -and
+        } elseif ($subcommand -notin @(__NOOK_SUBCOMMANDS__) -and $currentIndex -eq $commandIndex + 1 -and
             'run'.StartsWith($wordToComplete)) {
             $completions += [CompletionResult]::new(
                 'run', 'run', [CompletionResultType]::ParameterValue,
@@ -2575,25 +2596,10 @@ fn normalize_shortcuts(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsS
 }
 
 fn is_command(value: &OsStr) -> bool {
-    [
-        "mcp",
-        "url",
-        "init",
-        "run",
-        "compose",
-        "alias",
-        "list",
-        "status",
-        "stop",
-        "prune",
-        "tailscale",
-        "ca",
-        "config",
-        "completions",
-        "update",
-    ]
-    .iter()
-    .any(|command| value == OsStr::new(command))
+    value == "help"
+        || value
+            .to_str()
+            .is_some_and(|name| Cli::command().find_subcommand(name).is_some())
 }
 
 fn is_alias_command(value: &OsStr) -> bool {
@@ -2990,6 +2996,20 @@ mod tests {
             panic!("expected run command");
         };
         assert_eq!(run.command[1].as_bytes(), argument.as_bytes());
+    }
+
+    #[test]
+    fn run_shortcut_does_not_capture_real_subcommands() {
+        for command in ["help", "doctor", "tunnel", "mcp", "url"] {
+            let normalized =
+                super::normalize_shortcuts(["nook", command, "run"].map(OsString::from));
+            assert_eq!(normalized[1], command, "{command} became a run name");
+        }
+        let normalized = super::normalize_shortcuts(["nook", "api", "run"].map(OsString::from));
+        assert_eq!(
+            normalized[1..4],
+            ["run", "--name", "api"].map(OsString::from)
+        );
     }
 
     #[test]
