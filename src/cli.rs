@@ -346,7 +346,7 @@ pub(crate) enum AliasCommand {
 pub(crate) struct AliasSetArgs {
     /// Stable route name; `.localhost` is appended automatically.
     pub(crate) name: String,
-    /// Upstream port or absolute HTTP(S) URL.
+    /// Upstream port, absolute HTTP(S) URL, or the name of a running Nook route.
     pub(crate) target: String,
     /// Expose the alias over HTTP instead of HTTPS.
     #[arg(long)]
@@ -1928,7 +1928,9 @@ fn set_alias_command(
     errors: &mut impl Write,
 ) -> crate::Result<()> {
     let hostname = crate::config::normalize_hostname(&arguments.name)?;
-    let upstream = crate::caddy::normalize_upstream(&arguments.target)?;
+    let store = crate::state::Store::new(crate::state::state_path()?);
+    let target = resolve_alias_target(&arguments.target, &store.load()?)?;
+    let upstream = crate::caddy::normalize_upstream(&target)?;
     let scheme = match upstream.url.scheme() {
         "https" => crate::state::Scheme::Https,
         _ => crate::state::Scheme::Http,
@@ -1941,7 +1943,6 @@ fn set_alias_command(
         preserve_host: arguments.preserve_host,
         force: arguments.force,
     };
-    let store = crate::state::Store::new(crate::state::state_path()?);
     let tailscale = (arguments.tailscale || arguments.funnel)
         .then(crate::tailscale::Client::from_environment)
         .map(|client| client.with_funnel(arguments.funnel));
@@ -1989,6 +1990,49 @@ fn set_alias_command(
         }
         Ok(())
     })
+}
+
+/// Resolves an alias target naming a Nook route (`api`, `api.localhost` or
+/// `https://api.localhost`) to that route's current upstream. Tailscale Serve
+/// cannot proxy to a `.localhost` name, and Caddy should not loop through itself.
+/// Ports and other URLs are returned unchanged.
+fn resolve_alias_target(target: &str, registry: &crate::state::Registry) -> crate::Result<String> {
+    if target.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(target.to_owned());
+    }
+    let is_url = target.contains("://");
+    let name = target
+        .strip_prefix("https://")
+        .or_else(|| target.strip_prefix("http://"))
+        .unwrap_or(target);
+    let name = name.strip_suffix('/').unwrap_or(name);
+    if is_url && (name.len() == target.len() || !name.ends_with(".localhost")) {
+        return Ok(target.to_owned());
+    }
+    let Ok(hostname) = crate::config::normalize_hostname(name) else {
+        return Ok(target.to_owned());
+    };
+    let upstream = registry
+        .leases
+        .values()
+        .find(|lease| lease.hostname == hostname)
+        .map(|lease| lease.target.clone())
+        .or_else(|| {
+            registry
+                .aliases
+                .values()
+                .find(|alias| alias.hostname == hostname)
+                .map(|alias| alias.target.clone())
+        });
+    match upstream {
+        Some(upstream) => Ok(upstream),
+        // An explicit URL keeps its previous meaning when no route matches.
+        None if is_url => Ok(target.to_owned()),
+        None => Err(io::Error::other(format!(
+            "no Nook run or alias named {hostname}; start it first or pass a port or URL"
+        ))
+        .into()),
+    }
 }
 
 fn remove_alias_command(
@@ -2996,6 +3040,57 @@ mod tests {
             panic!("expected run command");
         };
         assert_eq!(run.command[1].as_bytes(), argument.as_bytes());
+    }
+
+    #[test]
+    fn alias_targets_resolve_nook_routes_to_their_upstream() {
+        use crate::state::{Lease, LeaseState, Registry, Scheme};
+        let mut registry = Registry::empty();
+        let id = uuid::Uuid::new_v4();
+        registry.leases.insert(
+            id,
+            Lease {
+                worktree: None,
+                group_id: None,
+                workspace_supervisor: None,
+                lan: false,
+                id,
+                hostname: "web.wt.localhost".into(),
+                target: "http://127.0.0.1:40425".into(),
+                scheme: Scheme::Http,
+                tls: true,
+                pid: 1,
+                pgid: 1,
+                process_start_time_ticks: 1,
+                state: LeaseState::Ready,
+            },
+        );
+        for target in [
+            "web.wt",
+            "web.wt.localhost",
+            "WEB.wt.localhost",
+            "https://web.wt.localhost",
+            "http://web.wt.localhost/",
+        ] {
+            assert_eq!(
+                super::resolve_alias_target(target, &registry).unwrap(),
+                "http://127.0.0.1:40425",
+                "{target}"
+            );
+        }
+        for target in [
+            "3000",
+            "http://127.0.0.1:3000",
+            "https://other.localhost",
+            "https://web.wt.localhost:8443",
+            "localhost:3000",
+        ] {
+            assert_eq!(
+                super::resolve_alias_target(target, &registry).unwrap(),
+                target
+            );
+        }
+        assert!(super::resolve_alias_target("missing", &registry).is_err());
     }
 
     #[test]

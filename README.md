@@ -405,7 +405,7 @@ nook alias remove api
 nook alias --remove old
 ```
 
-A target can be an integer port or an absolute `http://`/`https://` URL. Credentials, queries, fragments, and paths other than `/` are rejected. Upstream HTTPS certificates remain verified; no insecure mode is provided. An unavailable upstream does not remove the alias, and Caddy then returns `502`.
+A target can be an integer port, an absolute `http://`/`https://` URL, or the name of a running Nook run or existing alias (`web.feature`, `web.feature.localhost` or `https://web.feature.localhost`). A name is resolved once, when the alias is set, to that route's current upstream; if the run restarts on another port, set the alias again. This lets a worktree run, which cannot use Funnel itself, be published quickly with `nook alias set demo web.feature --funnel`. Credentials, queries, fragments, and paths other than `/` are rejected. Upstream HTTPS certificates remain verified; no insecure mode is provided. An unavailable upstream does not remove the alias, and Caddy then returns `502`.
 
 By default, the upstream receives its own `Host`. `--preserve-host` retains the requested domain. `X-Forwarded-Host` always retains the `.localhost` hostname.
 
