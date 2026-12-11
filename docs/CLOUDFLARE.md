@@ -34,8 +34,55 @@ method. Caddy supporting SSE does not remove Cloudflare's Quick Tunnel limit.
 
 Cloudflare now also offers Quick Tunnel email authentication with `--allowed-mail`.
 Nook's first integration does **not** enable or configure it. There is no implicit
-Access policy. Named tunnels, stable public domains and authentication are future
-extensions, with explicit account/domain provisioning and credentials.
+Access policy. Authentication remains a future extension.
+
+## Stable URLs on your own domain
+
+With a zone on your Cloudflare account, Nook can publish a stable URL through a
+named tunnel instead of a Quick Tunnel. Named tunnels have neither the 200 in-flight
+request limit nor the SSE restriction.
+
+1. Log in once per zone with cloudflared itself; Nook never handles the login:
+
+   ```sh
+   cloudflared tunnel login   # select example.com in the browser
+   ```
+
+   cloudflared writes the origin certificate to `~/.cloudflared/cert.pem`. For a second
+   zone, move that file aside (for example `~/.cloudflared/other.fr.pem`) before logging
+   in again, and map it below.
+
+2. Choose the default zone in the global configuration:
+
+   ```toml
+   [cloudflare]
+   domain = "example.com"
+
+   [cloudflare.origin_certs]          # optional; unlisted zones use ~/.cloudflared/cert.pem
+   "other.fr" = "~/.cloudflared/other.fr.pem"
+   ```
+
+   A project overrides the zone with `cloudflare_domain = "other.fr"` in `nook.toml` or
+   `nook.local.toml`, and a run with `--cloudflare-domain other.fr`.
+
+3. Run as usual: `nook run --name web --tunnel cloudflare -- vite`.
+
+The public hostname is the run name flattened into one label on the zone:
+`redesign.portfolio-pro` becomes `https://redesign-portfolio-pro.example.com`. One label
+keeps the hostname covered by Cloudflare's free Universal SSL certificate. Use `--name`
+to choose it. `NOOK_TUNNEL_URL` is known before the application starts.
+
+On the first run of a hostname, Nook runs `cloudflared tunnel create nook-<hostname>`
+with the zone's certificate and keeps the tunnel credentials privately under
+`cloudflare/` next to the global configuration file. Later runs reuse them, so the URL
+never changes. Every run also runs `cloudflared tunnel route dns`, which creates the
+proxied CNAME or confirms it. Nook never overwrites an existing DNS record: remove it in
+Cloudflare or choose another `--name`. A hostname can be exposed by one run at a time.
+
+Stopping a run withdraws the connector but keeps the tunnel and its DNS record for the
+next run. To delete them, run `cloudflared tunnel delete nook-<hostname>`, remove the
+credentials file, and remove the CNAME in the Cloudflare dashboard; cloudflared cannot
+delete DNS records.
 
 ## Configuration
 
@@ -45,6 +92,7 @@ format_version = 1
 name = "web"
 command = ["vite"]
 tunnel = "cloudflare"
+# cloudflare_domain = "example.com"   # stable named tunnel on this zone
 ```
 
 Use `tunnel = "none"` for an explicit file override. `--tunnel cloudflare` and
@@ -59,6 +107,7 @@ Optional global configuration, in the file printed by `nook config path`:
 binary = "cloudflared"
 protocol = "auto"
 startup_timeout_seconds = 60
+# domain = "example.com"   # default zone for stable named tunnels
 ```
 
 `binary` is a PATH executable or a path, not a shell command. On Windows, use

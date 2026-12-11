@@ -346,6 +346,10 @@ Install `cloudflared` explicitly, then use `nook run --tunnel cloudflare -- vite
 The public, ephemeral URL is available as `NOOK_TUNNEL_URL` before the app starts;
 `NOOK_URL` stays local. Quick Tunnels do not support SSE and are limited to 200
 in-flight requests. Workspaces, runners, worktrees and LAN can use this exposure.
+
+With your own Cloudflare zone, run `cloudflared tunnel login` once, set `domain = "example.com"`
+under `[cloudflare]` in the global configuration, and the same command publishes a stable
+`https://<name>.example.com` through a named tunnel, without the Quick Tunnel limits.
 See [Cloudflare setup, lifecycle and limitations](docs/CLOUDFLARE.md).
 
 ### JavaScript package scripts

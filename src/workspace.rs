@@ -1251,6 +1251,7 @@ mod tests {
                             tunnel: false,
                             ngrok: false,
                             ngrok_url: None,
+                            cloudflare_domain: None,
                             worktree: None,
                             hostname: format!("{id}.demo.localhost"),
                             command: argv.iter().map(OsString::from).collect(),

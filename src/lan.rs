@@ -10,11 +10,17 @@ use uuid::Uuid;
 /// Flattens a route name into one `.local` label: Windows only sends mDNS
 /// queries for single-label names, so `api.project` becomes `api-project.local`.
 pub(crate) fn hostname(localhost: &str) -> String {
+    format!("{}.local", label(localhost))
+}
+
+/// A route name as one DNS label (`api.project` becomes `api-project`), also
+/// used for public tunnel hostnames.
+pub(crate) fn label(localhost: &str) -> String {
     let name = localhost.strip_suffix(".localhost").unwrap_or(localhost);
     // Match mDNS's canonical .local suffix, including names such as api.local.
     let label = name.trim_end_matches(".local").replace('.', "-");
     if label.len() <= MAX_LABEL {
-        return format!("{label}.local");
+        return label;
     }
     // Keep long flattened names valid DNS labels while staying unique and stable.
     use sha2::Digest;
@@ -24,7 +30,7 @@ pub(crate) fn hostname(localhost: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let prefix = label[..MAX_LABEL - suffix.len() - 1].trim_end_matches('-');
-    format!("{prefix}-{suffix}.local")
+    format!("{prefix}-{suffix}")
 }
 
 const MAX_LABEL: usize = 63;

@@ -5161,6 +5161,7 @@ sys.exit(3)
             tunnel: false,
             ngrok: false,
             ngrok_url: None,
+            cloudflare_domain: None,
             worktree: None,
             hostname: "api.localhost".into(),
             command: command.into_iter().map(OsString::from).collect(),

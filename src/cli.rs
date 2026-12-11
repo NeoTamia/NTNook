@@ -102,6 +102,9 @@ pub(crate) struct InitArgs {
     /// Reserved ngrok HTTPS URL; omitted uses the account dev domain.
     #[arg(long)]
     pub(crate) ngrok_url: Option<String>,
+    /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
+    #[arg(long)]
+    pub(crate) cloudflare_domain: Option<String>,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -257,6 +260,9 @@ pub(crate) struct RunArgs {
     /// Reserved ngrok HTTPS URL; omitted uses the account dev domain.
     #[arg(long)]
     pub(crate) ngrok_url: Option<String>,
+    /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
+    #[arg(long)]
+    pub(crate) cloudflare_domain: Option<String>,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -719,6 +725,15 @@ fn project_config_template(arguments: &InitArgs, directory: &Path) -> crate::Res
         }
         contents.push_str(&format!("ngrok_url = {}\n", toml_string(url)));
     }
+    if let Some(domain) = &arguments.cloudflare_domain {
+        crate::tunnel::validate_domain(domain).map_err(io::Error::other)?;
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(
+                io::Error::other("--cloudflare-domain requires --tunnel cloudflare").into(),
+            );
+        }
+        contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
+    }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
             "tunnel = {}\n",
@@ -802,6 +817,15 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
             return Err(io::Error::other("--ngrok-url requires --tunnel ngrok").into());
         }
         contents.push_str(&format!("ngrok_url = {}\n", toml_string(url)));
+    }
+    if let Some(domain) = &arguments.cloudflare_domain {
+        crate::tunnel::validate_domain(domain).map_err(io::Error::other)?;
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(
+                io::Error::other("--cloudflare-domain requires --tunnel cloudflare").into(),
+            );
+        }
+        contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
     }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
@@ -2896,6 +2920,7 @@ fn tunnel_command(
                 tunnel: true,
                 ngrok: true,
                 ngrok_url,
+                cloudflare_domain: None,
                 worktree: None,
                 hostname,
                 command: Vec::new(),
