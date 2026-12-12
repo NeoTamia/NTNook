@@ -550,6 +550,7 @@ fn inspect_project(
     let run = crate::cli::RunArgs {
         ngrok_url: None,
         cloudflare_domain: None,
+        overwrite_dns: false,
         tunnel: None,
         no_tunnel: false,
         observation: true,

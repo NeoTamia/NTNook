@@ -777,6 +777,7 @@ impl SessionMember {
             ngrok: false,
             ngrok_url: None,
             cloudflare_domain: None,
+            overwrite_dns: false,
             worktree: self.app.worktree.clone(),
             hostname: self.app.hostname.clone(),
             command: args.command.clone(),
@@ -1002,7 +1003,10 @@ fn validate_arguments(app: &SessionApp, args: &RunArgs) -> crate::Result<()> {
     if args.tailscale
         || args.funnel
         || args.lan
-        || (args.tunnel.is_some() || args.ngrok_url.is_some() || args.cloudflare_domain.is_some())
+        || (args.tunnel.is_some()
+            || args.ngrok_url.is_some()
+            || args.cloudflare_domain.is_some()
+            || args.overwrite_dns)
         || args.no_tunnel
     {
         return Err(invalid(

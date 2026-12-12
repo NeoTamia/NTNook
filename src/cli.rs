@@ -105,6 +105,9 @@ pub(crate) struct InitArgs {
     /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
     #[arg(long)]
     pub(crate) cloudflare_domain: Option<String>,
+    /// Replace an existing DNS record for the stable Cloudflare hostname.
+    #[arg(long)]
+    pub(crate) overwrite_dns: bool,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -263,6 +266,9 @@ pub(crate) struct RunArgs {
     /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
     #[arg(long)]
     pub(crate) cloudflare_domain: Option<String>,
+    /// Replace an existing DNS record for the stable Cloudflare hostname.
+    #[arg(long)]
+    pub(crate) overwrite_dns: bool,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -734,6 +740,12 @@ fn project_config_template(arguments: &InitArgs, directory: &Path) -> crate::Res
         }
         contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
     }
+    if arguments.overwrite_dns {
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(io::Error::other("--overwrite-dns requires --tunnel cloudflare").into());
+        }
+        contents.push_str("overwrite_dns = true\n");
+    }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
             "tunnel = {}\n",
@@ -756,6 +768,7 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
         if !arguments.command.is_empty()
             || arguments.no_tls
             || arguments.tunnel.is_some()
+            || arguments.overwrite_dns
             || arguments.no_tunnel
             || arguments.lan
             || arguments.no_lan
@@ -826,6 +839,12 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
             );
         }
         contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
+    }
+    if arguments.overwrite_dns {
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(io::Error::other("--overwrite-dns requires --tunnel cloudflare").into());
+        }
+        contents.push_str("overwrite_dns = true\n");
     }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
@@ -2921,6 +2940,7 @@ fn tunnel_command(
                 ngrok: true,
                 ngrok_url,
                 cloudflare_domain: None,
+                overwrite_dns: false,
                 worktree: None,
                 hostname,
                 command: Vec::new(),

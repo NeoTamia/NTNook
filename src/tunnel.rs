@@ -122,6 +122,7 @@ impl NamedTunnel {
         settings: &Settings,
         domain: &str,
         local_hostname: &str,
+        overwrite_dns: bool,
         store: &Store,
     ) -> Result<Self, RunError> {
         validate_domain(domain).map_err(failure)?;
@@ -175,15 +176,18 @@ impl NamedTunnel {
                 ))
             })?
             .to_string();
-        // Never overwrite: the record may belong to a real site on the zone.
+        // Overwrite only on request: the record may belong to a real site on the zone.
         let mut argv = cloudflared(settings, &cert);
         argv.extend(["route".into(), "dns".into()]);
+        if overwrite_dns {
+            argv.push("--overwrite-dns".into());
+        }
         argv.extend([tunnel_id.clone().into(), hostname.clone().into()]);
         auxiliary(
             &argv,
             settings,
             &format!(
-                "cannot route {hostname} to tunnel {name}; if a DNS record already uses this name, remove it in Cloudflare or choose another --name"
+                "cannot route {hostname} to tunnel {name}; if a DNS record already uses this name, remove it in Cloudflare, choose another --name, or replace it with --overwrite-dns"
             ),
         )?;
         Ok(Self {
@@ -438,7 +442,15 @@ impl Tunnel {
             .cloudflare_domain
             .as_deref()
             .or(settings.domain.as_deref())
-            .map(|domain| NamedTunnel::prepare(settings, domain, &config.hostname, store))
+            .map(|domain| {
+                NamedTunnel::prepare(
+                    settings,
+                    domain,
+                    &config.hostname,
+                    config.overwrite_dns,
+                    store,
+                )
+            })
             .transpose()?;
         let supervisor = process::read_process_identity(std::process::id())
             .ok_or_else(|| failure("cannot identify tunnel supervisor"))?;

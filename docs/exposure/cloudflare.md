@@ -87,8 +87,11 @@ On the first run of a hostname, Nook runs `cloudflared tunnel create nook-<hostn
 with the zone's certificate and keeps the tunnel credentials privately under
 `cloudflare/` next to the global configuration file. Later runs reuse them, so the URL
 never changes. Every run also runs `cloudflared tunnel route dns`, which creates the
-proxied CNAME or confirms it. Nook never overwrites an existing DNS record: remove it in
-Cloudflare or choose another `--name`. A hostname can be exposed by one run at a time.
+proxied CNAME or confirms it. By default Nook never overwrites an existing DNS record:
+remove it in Cloudflare or choose another `--name`. A record left behind by a deleted tunnel
+can instead be replaced with `--overwrite-dns`, or `overwrite_dns = true` in `nook.toml` or
+`nook.local.toml`. That repoints the name to the run's tunnel whatever it served before, so
+use it only on names you own. A hostname can be exposed by one run at a time.
 
 Stopping a run withdraws the connector but keeps the tunnel and its DNS record for the
 next run. To delete them, run `cloudflared tunnel delete nook-<hostname>`, remove the
@@ -104,12 +107,14 @@ name = "web"
 command = ["vite"]
 tunnel = "cloudflare"
 # cloudflare_domain = "example.com"   # stable named tunnel on this zone
+# overwrite_dns = true                 # replace an existing DNS record for the hostname
 ```
 
 Use `tunnel = "none"` for an explicit file override. `--tunnel cloudflare` and
 `--no-tunnel` override files and conflict with each other. `--config` retains the
 existing opt-in `--local` behavior. `nook init --tunnel cloudflare` generates the
-setting; `nook init --workspace --tunnel cloudflare` puts it on the sample app.
+setting; `nook init --workspace --tunnel cloudflare` puts it on the sample app. Add
+`--cloudflare-domain <zone>` or `--overwrite-dns` to `nook init` to write those settings too.
 
 Optional global configuration, in the file printed by `nook config path`:
 

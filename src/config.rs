@@ -153,6 +153,7 @@ pub(crate) struct ProjectConfig {
     tunnel: Option<TunnelChoice>,
     ngrok_url: Option<String>,
     cloudflare_domain: Option<String>,
+    overwrite_dns: Option<bool>,
     tailscale: Option<bool>,
     funnel: Option<bool>,
     lan: Option<bool>,
@@ -234,6 +235,7 @@ pub(crate) struct ResolvedRunConfig {
     pub(crate) ngrok: bool,
     pub(crate) ngrok_url: Option<String>,
     pub(crate) cloudflare_domain: Option<String>,
+    pub(crate) overwrite_dns: bool,
     pub(crate) worktree: Option<crate::worktree::Identity>,
     pub(crate) hostname: String,
     pub(crate) command: Vec<OsString>,
@@ -487,6 +489,7 @@ pub(crate) fn merge_project(
         tls: local.tls.or(base.tls),
         ngrok_url: local.ngrok_url.or(base.ngrok_url),
         cloudflare_domain: local.cloudflare_domain.or(base.cloudflare_domain),
+        overwrite_dns: local.overwrite_dns.or(base.overwrite_dns),
         tunnel: local.tunnel.or(base.tunnel),
         tailscale: local.tailscale.or(base.tailscale),
         funnel: local.funnel.or(base.funnel),
@@ -525,6 +528,7 @@ pub(crate) fn merge_run(
         tunnel: None,
         ngrok_url: None,
         cloudflare_domain: None,
+        overwrite_dns: None,
         tailscale: None,
         funnel: None,
         lan: None,
@@ -543,6 +547,7 @@ pub(crate) fn merge_run(
         "tunnel",
         "ngrok_url",
         "cloudflare_domain",
+        "overwrite_dns",
         "tailscale",
         "funnel",
         "lan",
@@ -570,6 +575,7 @@ pub(crate) fn merge_run(
         ("tunnel", arguments.tunnel.is_some() || arguments.no_tunnel),
         ("ngrok_url", arguments.ngrok_url.is_some()),
         ("cloudflare_domain", arguments.cloudflare_domain.is_some()),
+        ("overwrite_dns", arguments.overwrite_dns),
         (
             "tailscale",
             arguments.tailscale || arguments.funnel || arguments.no_tailscale,
@@ -658,6 +664,14 @@ pub(crate) fn merge_run(
             reason,
         })?;
     }
+    if arguments.overwrite_dns && !cloudflare {
+        return Err(Error::InvalidGlobal {
+            field: "overwrite_dns",
+            reason: "--overwrite-dns requires --tunnel cloudflare or tunnel='cloudflare'".into(),
+        });
+    }
+    let overwrite_dns =
+        cloudflare && (arguments.overwrite_dns || project.overwrite_dns.unwrap_or(false));
     if !tunnel
         && command
             .iter()
@@ -693,6 +707,7 @@ pub(crate) fn merge_run(
         ngrok,
         ngrok_url,
         cloudflare_domain,
+        overwrite_dns,
         worktree,
         hostname,
         command,
@@ -1072,6 +1087,46 @@ mod tests {
         assert!(!resolved.strict_port);
         assert!(!resolved.force);
         assert_eq!(resolved.readiness_warn_after_seconds, 20);
+    }
+
+    #[test]
+    fn overwrite_dns_applies_only_to_cloudflare_tunnels() {
+        let resolve = |arguments: &[&str], tunnel, overwrite_dns| {
+            let mut project = project();
+            project.tunnel = tunnel;
+            project.overwrite_dns = overwrite_dns;
+            merge_run(
+                &run_args(arguments),
+                Some(project),
+                None,
+                Path::new("/cwd"),
+                default_run_bind_address(),
+            )
+        };
+        let cloudflare = Some(super::TunnelChoice::Cloudflare);
+        assert!(
+            resolve(&["run"], cloudflare, Some(true))
+                .unwrap()
+                .overwrite_dns
+        );
+        assert!(!resolve(&["run"], cloudflare, None).unwrap().overwrite_dns);
+        assert!(
+            resolve(&["run", "--overwrite-dns"], cloudflare, None)
+                .unwrap()
+                .overwrite_dns
+        );
+        assert!(
+            !resolve(&["run", "--no-tunnel"], cloudflare, Some(true))
+                .unwrap()
+                .overwrite_dns
+        );
+        assert!(matches!(
+            resolve(&["run", "--overwrite-dns"], None, None),
+            Err(Error::InvalidGlobal {
+                field: "overwrite_dns",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -1607,6 +1662,7 @@ mod tests {
             tunnel: None,
             ngrok_url: None,
             cloudflare_domain: None,
+            overwrite_dns: None,
             worktree: None,
             format_version: 1,
             name: Some("project".into()),

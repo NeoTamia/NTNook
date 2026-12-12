@@ -17,7 +17,15 @@ fn tunnel_options_templates_and_preflight_are_explicit() {
     fs::create_dir_all(&root).unwrap();
     for flags in [vec![], vec!["--workspace"]] {
         let output = command(&root)
-            .args(["init", "--print", "--name", "web", "--tunnel", "cloudflare"])
+            .args([
+                "init",
+                "--print",
+                "--name",
+                "web",
+                "--tunnel",
+                "cloudflare",
+                "--overwrite-dns",
+            ])
             .args(flags)
             .output()
             .unwrap();
@@ -30,11 +38,14 @@ fn tunnel_options_templates_and_preflight_are_explicit() {
             toml::from_str(&String::from_utf8(output.stdout).unwrap()).unwrap();
         let entry = config.get("apps").map_or(&config, |apps| &apps[0]);
         assert_eq!(entry["tunnel"].as_str(), Some("cloudflare"));
+        assert_eq!(entry["overwrite_dns"].as_bool(), Some(true));
     }
     for flags in [
         vec!["run", "--tunnel", "unsupported"],
         vec!["run", "--tunnel", "cloudflare", "--no-tunnel"],
         vec!["alias", "set", "web", "3000", "--tunnel", "cloudflare"],
+        vec!["init", "--print", "--overwrite-dns"],
+        vec!["init", "--print", "--tunnel", "ngrok", "--overwrite-dns"],
     ] {
         assert!(
             !command(&root)
