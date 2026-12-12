@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/NeoTamia/NTNook/compare/v0.13.0...v0.14.0) (2026-12-12)
+
+
+### ✨ Features
+
+* **cloudflare:** Add opt-in --overwrite-dns for stable hostnames ([33922ee](https://github.com/NeoTamia/NTNook/commit/33922ee47873400b7004bd69e038ae70c64252e8))
+
 ## [0.13.0](https://github.com/NeoTamia/NTNook/compare/v0.12.0...v0.13.0) (2026-12-11)
 
 
