@@ -66,4 +66,4 @@ windows-sys = { version = "0.101.0", features = [
 ] }
 
 [dev-dependencies]
-jsonschema = { version = "=0.65.0", default-features = false }
+jsonschema = { version = "=0.66.1", default-features = false }
