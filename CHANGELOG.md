@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.0](https://github.com/NeoTamia/NTNook/compare/v0.13.0...v0.14.0) (2026-12-23)
+
+
+### ✨ Features
+
+* **cloudflare:** Add opt-in --overwrite-dns for stable hostnames ([33922ee](https://github.com/NeoTamia/NTNook/commit/33922ee47873400b7004bd69e038ae70c64252e8))
+* **update:** Refresh completions and agent skills after an update ([80529d2](https://github.com/NeoTamia/NTNook/commit/80529d2dc5db516b042a22261104addd3d3d20df))
+
+
+### 🐛 Bug Fixes
+
+* **refresh:** Report outdated agent skills instead of rewriting them ([47a2229](https://github.com/NeoTamia/NTNook/commit/47a2229cd8daa01d251822e04e1b2703fb5ec2ed))
+* **update:** Ignore the refresh exit status in the Windows updater ([48a16ce](https://github.com/NeoTamia/NTNook/commit/48a16ce3dcc873277b76f5e14757882aad41fb57))
+
 ## [0.13.0](https://github.com/NeoTamia/NTNook/compare/v0.12.0...v0.13.0) (2026-12-11)
 
 
