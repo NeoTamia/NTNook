@@ -231,6 +231,22 @@ fn install_latest(force: bool, output: &mut impl Write) -> Result<i32, Error> {
     let binary = extract_nook(&archive)?;
     replace_binary(&executable, &binary)?;
     report_installed_release(&release.version, output)?;
+    // This process still holds the old definitions; the new binary does the refresh.
+    // On Windows the deferred replacement script runs it instead.
+    #[cfg(not(windows))]
+    {
+        output.flush()?;
+        if !std::process::Command::new(&executable)
+            .arg("refresh")
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            writeln!(
+                output,
+                "run `nook refresh` to update completions and check agent skills"
+            )?;
+        }
+    }
     Ok(0)
 }
 
@@ -255,7 +271,9 @@ fn report_installed_release(version: &str, output: &mut impl Write) -> io::Resul
             output,
             "downloaded nook {version}; update from {CURRENT_VERSION} is scheduled after this process exits"
         )
-    }
+    }?;
+    // The deferred refresh has no console to report an outdated skill to.
+    writeln!(output, "then run `nook refresh` to check your agent skill")
 }
 
 fn cached_or_fetch() -> Option<String> {
@@ -556,6 +574,7 @@ while ($true) {
     }
     try {
         Move-Item -LiteralPath $env:NOOK_UPDATE_SOURCE -Destination $destination -Force
+        try { & $destination refresh } catch {}
         break
     } catch {
         $moveError = $_
@@ -572,6 +591,8 @@ while ($true) {
         Start-Sleep -Milliseconds 50
     }
 }
+# The binary is in place: a failed refresh must not fail the update.
+exit 0
 "#;
 
 #[cfg(windows)]

@@ -3,7 +3,9 @@
 ## Locate the failure
 
 Start with captured stderr, `nook config show`, and the relevant command's
-`--help`. If Caddy is reachable, `nook status` diagnoses state and `nook list`
+`--help`. Then run `nook doctor` (add `--json` for a report): it inspects without
+reconciling and accepts the same launch options as `run`. `--deep` also sends
+network probes. If Caddy is reachable, `nook status` diagnoses state and `nook list`
 identifies runs. Both can reconcile shared state; they are not read-only probes.
 
 | Symptom | Next action |
@@ -41,6 +43,9 @@ is to finish the entire session.
 when ordinary shutdown failed. It is different from `nook run --force`, which
 transfers a Nook-owned route without stopping the former process. Cross-worktree
 live ownership cannot be overridden with `run --force`.
+
+`nook alias set <name> <port|url|run-name>` creates a persistent route. A run
+name is resolved once; add `--follow` to track that run across restarts.
 
 If you created a persistent alias named `docs` for this task, remove that alias:
 
@@ -81,6 +86,14 @@ leave an explicitly configured application bind address unchanged.
   Nook owns connector cleanup; local development remains available after connector
   failure. Quick Tunnels do not support SSE. For configuration, URL interpolation
   or recovery, read the [Quick Tunnel contract](https://github.com/NeoTamia/NTNook/blob/dev/docs/exposure/cloudflare.md).
+- **Stable Cloudflare URL:** `--tunnel cloudflare` with a configured zone
+  (`--cloudflare-domain`, `cloudflare_domain` or `[cloudflare].domain`) publishes
+  `https://<name>.<zone>` through a named tunnel. It needs a prior
+  `cloudflared tunnel login`, done by the user. Dots in the run name are
+  flattened to `-` unless the zone sets `flatten = false`. The tunnel and DNS
+  record persist after the run stops. `--overwrite-dns` (`overwrite_dns`)
+  repoints an existing DNS record: use it only when the user asked for it. Read
+  the [Cloudflare contract](https://github.com/NeoTamia/NTNook/blob/dev/docs/exposure/cloudflare.md).
 - **ngrok:** `--tunnel ngrok` exposes runs/workspaces using an existing ngrok
   account. Public traffic goes directly to the loopback app, bypassing Caddy
   middleware. Local development remains available after connector failure.

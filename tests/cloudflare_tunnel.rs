@@ -23,7 +23,7 @@ if '--help' in args:
  print('--metrics --pidfile --url --origin-server-name --origin-ca-pool --http-host-header --protocol');sys.exit(0)
 if 'create' in args or 'route' in args:
  with (pathlib.Path(args[0]).parent/'management.jsonl').open('a') as log: log.write(json.dumps(args)+'\n')
- if 'route' in args and os.environ.get('NOOK_FAKE_MODE')=='dns-conflict':
+ if 'route' in args and os.environ.get('NOOK_FAKE_MODE')=='dns-conflict' and '--overwrite-dns' not in args:
   print('Failed to add route: An A, AAAA, or CNAME record with that host already exists.');sys.exit(1)
  if 'create' in args:
   pathlib.Path(args[args.index('--credentials-file')+1]).write_text(json.dumps({'AccountTag':'a','TunnelSecret':'s','TunnelID':'11111111-2222-3333-4444-555555555555'}))
@@ -490,20 +490,19 @@ fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
     ));
     fs::write(&config_path, config).unwrap();
     let tunnel_id = "11111111-2222-3333-4444-555555555555";
-    for _ in 0..2 {
+    // The second run meets a conflicting record and replaces it on request.
+    for overwrite in [false, true] {
         let _ = fs::remove_file(root.join("app-env.json"));
+        let mut command = nook(root);
+        command.args(["run", "--name", "web.feature", "--tunnel", "cloudflare"]);
+        if overwrite {
+            command
+                .arg("--overwrite-dns")
+                .env("NOOK_FAKE_MODE", "dns-conflict");
+        }
         let mut child = Running(
-            nook(root)
-                .args([
-                    "run",
-                    "--name",
-                    "web.feature",
-                    "--tunnel",
-                    "cloudflare",
-                    "--",
-                    "python3",
-                    "app.py",
-                ])
+            command
+                .args(["--", "python3", "app.py"])
                 .stderr(fs::File::create(root.join("nook.log")).unwrap())
                 .spawn()
                 .unwrap(),
@@ -581,6 +580,12 @@ fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
     assert!(creates[0].contains(&cert.to_str().unwrap().to_owned()));
     assert!(creates[0].contains(&"nook-web-feature-example-test".to_owned()));
     assert!(routes[0].ends_with(&[tunnel_id.to_owned(), "web-feature.example.test".to_owned()]));
+    assert!(!routes[0].contains(&"--overwrite-dns".to_owned()));
+    assert!(routes[1].ends_with(&[
+        "--overwrite-dns".to_owned(),
+        tunnel_id.to_owned(),
+        "web-feature.example.test".to_owned()
+    ]));
 
     // A refused DNS route and a missing certificate fail before the app starts.
     let _ = fs::remove_file(root.join("app-env.json"));

@@ -62,6 +62,8 @@ pub(crate) enum Command {
     Config(ConfigArgs),
     /// Generate shell completion scripts.
     Completions(CompletionsArgs),
+    /// Update shell completions and report outdated agent skills.
+    Refresh(RefreshArgs),
     /// Update the nook binary from GitHub Releases.
     Update(UpdateArgs),
 }
@@ -105,6 +107,9 @@ pub(crate) struct InitArgs {
     /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
     #[arg(long)]
     pub(crate) cloudflare_domain: Option<String>,
+    /// Replace an existing DNS record for the stable Cloudflare hostname.
+    #[arg(long)]
+    pub(crate) overwrite_dns: bool,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -167,6 +172,13 @@ pub(crate) struct UpdateArgs {
     /// Reinstall the latest release even if this version is already current.
     #[arg(long)]
     pub(crate) force: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RefreshArgs {
+    /// Also rewrite outdated personal copies of the agent skill.
+    #[arg(long)]
+    pub(crate) skill: bool,
 }
 
 #[derive(Debug, Args)]
@@ -263,6 +275,9 @@ pub(crate) struct RunArgs {
     /// Cloudflare zone for a stable `<name>.<domain>` URL (overrides [cloudflare].domain).
     #[arg(long)]
     pub(crate) cloudflare_domain: Option<String>,
+    /// Replace an existing DNS record for the stable Cloudflare hostname.
+    #[arg(long)]
+    pub(crate) overwrite_dns: bool,
     /// Disable the tunnel configured by the project.
     #[arg(long)]
     pub(crate) no_tunnel: bool,
@@ -506,7 +521,10 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         }
         command => command,
     };
-    if !matches!(command, Command::Completions(_) | Command::Update(_)) {
+    if !matches!(
+        command,
+        Command::Completions(_) | Command::Update(_) | Command::Refresh(_)
+    ) {
         crate::update::warn_if_available(errors);
     }
     let command = match command {
@@ -515,6 +533,9 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         }
         Command::Update(arguments) => {
             return update_command(arguments, output, errors);
+        }
+        Command::Refresh(arguments) => {
+            return Ok(crate::refresh::execute(arguments.skill, output, errors));
         }
         Command::Completions(arguments) => {
             completions_command(arguments, output)?;
@@ -572,7 +593,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         }
         Command::Compose(_) => unreachable!("compose handled above"),
         Command::Config(_) => unreachable!("configuration commands return before loading Caddy"),
-        Command::Init(_) | Command::Completions(_) | Command::Update(_) => {
+        Command::Init(_) | Command::Completions(_) | Command::Update(_) | Command::Refresh(_) => {
             unreachable!("commands handled before global configuration return above")
         }
     }
@@ -734,6 +755,12 @@ fn project_config_template(arguments: &InitArgs, directory: &Path) -> crate::Res
         }
         contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
     }
+    if arguments.overwrite_dns {
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(io::Error::other("--overwrite-dns requires --tunnel cloudflare").into());
+        }
+        contents.push_str("overwrite_dns = true\n");
+    }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
             "tunnel = {}\n",
@@ -756,6 +783,7 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
         if !arguments.command.is_empty()
             || arguments.no_tls
             || arguments.tunnel.is_some()
+            || arguments.overwrite_dns
             || arguments.no_tunnel
             || arguments.lan
             || arguments.no_lan
@@ -826,6 +854,12 @@ fn workspace_config_template(arguments: &InitArgs, directory: &Path) -> crate::R
             );
         }
         contents.push_str(&format!("cloudflare_domain = {}\n", toml_string(domain)));
+    }
+    if arguments.overwrite_dns {
+        if arguments.tunnel.as_deref() != Some("cloudflare") {
+            return Err(io::Error::other("--overwrite-dns requires --tunnel cloudflare").into());
+        }
+        contents.push_str("overwrite_dns = true\n");
     }
     if arguments.tunnel.is_some() || arguments.no_tunnel {
         contents.push_str(&format!(
@@ -955,6 +989,12 @@ fn update_command(
         output,
         errors,
     )?)
+}
+
+pub(crate) fn completion_script(shell: CompletionShell) -> io::Result<Vec<u8>> {
+    let mut script = Vec::new();
+    completions_command(CompletionsArgs { shell }, &mut script)?;
+    Ok(script)
 }
 
 fn completions_command(arguments: CompletionsArgs, output: &mut impl Write) -> io::Result<()> {
@@ -2921,6 +2961,7 @@ fn tunnel_command(
                 ngrok: true,
                 ngrok_url,
                 cloudflare_domain: None,
+                overwrite_dns: false,
                 worktree: None,
                 hostname,
                 command: Vec::new(),

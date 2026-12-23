@@ -45,6 +45,8 @@ The name selects the domain; `.localhost` is appended automatically. It comes fr
 | `--tailscale` / `--funnel` / `--no-tailscale` | Expose through Tailscale. See [Tailscale](exposure/tailscale.md). |
 | `--tunnel <provider>` / `--no-tunnel` | Public URL through [Cloudflare](exposure/cloudflare.md) or [ngrok](exposure/ngrok.md). |
 | `--ngrok-url <url>` | Reserved ngrok domain. |
+| `--cloudflare-domain <zone>` | Stable Cloudflare URL on this zone. |
+| `--overwrite-dns` | Replace an existing DNS record for the stable Cloudflare hostname. |
 | `--only <app>` / `--runner` | Workspace options. See [workspaces](workspaces.md). |
 | `--worktree[=<id>]` / `--no-worktree` | Isolate this Git worktree. See [Git worktrees](workspaces.md#git-worktrees). |
 
