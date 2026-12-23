@@ -13,29 +13,29 @@ pnpm add --save-dev @neotamia/nook-run
 # or: bun add --dev @neotamia/nook-run
 ```
 
-Then wrap the raw server command in the script developers already use:
-
-```json
-{"scripts":{"dev":"nook-run --name web -- vite"}}
-```
-
-Wrap the raw command itself (`vite`, `next dev`, `node server.js`), not another
-script that calls the same one, to avoid recursive launches. The supported Node
-baseline is 22. `nook-run` accepts the `nook run` flags before `--`, such as
-`--app-port`, `--strict-port` or `--lan`.
-
-Do not write `command` in `nook.toml` by default. Create a `nook.toml` only
-when the project needs settings shared outside the script (worktree isolation,
-tunnel, TLS, exposure), and generate it without argv so `command` stays
-commented out:
+Then generate `nook.toml` with `nook init`, without argv. The generated file
+holds the name and lists every other option (worktree, TLS, LAN, tunnel, ports)
+commented out, ready to enable later. Keep that generated file rather than a
+hand-written minimal one, and do not overwrite an existing `nook.toml`:
 
 ```sh
-nook init --print --name web
+nook init --name web
 ```
 
-A command passed after `--` takes precedence over `command` in `nook.toml`.
-Keep `--name` in the script, or move it to `nook.toml` and drop it from the
-script, but do not maintain both.
+Do not write `command` in `nook.toml` by default; leave the generated
+`# command = ...` line commented. Wrap the raw server command in the script
+developers already use:
+
+```json
+{"scripts":{"dev":"nook-run -- vite"}}
+```
+
+The name comes from `nook.toml`, so the script does not repeat `--name`. A
+command passed after `--` takes precedence over `command` in `nook.toml`.
+Wrap the raw command itself (`vite`, `next dev`, `node server.js`), not another
+script that calls the same one, to avoid recursive launches. The supported Node
+baseline is 22. `nook-run` accepts the `nook run` flags before `--`, but shared
+settings belong in `nook.toml`.
 
 The wrapper invokes the system Nook through PATH and preserves its result. If
 Nook is absent outside a workspace session, it warns and runs the command after

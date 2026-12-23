@@ -23,9 +23,11 @@ prepared once; ordinary development then uses `nook run`.
      [configuration](references/configuration.md) when choosing argv, ports,
      configuration files, or platform-specific settings.
    - **Setting up a JavaScript project** (it has a `package.json`): add the
-     `@neotamia/nook-run` dev dependency with the project's package manager and
-     put the launch in a package script, `nook-run --name <app> -- <raw command>`.
-     Do not write `command` in `nook.toml` by default. Read the JavaScript
+     `@neotamia/nook-run` dev dependency with the project's package manager,
+     generate `nook.toml` with `nook init --name <app>` (no argv, so its other
+     options stay listed and commented), and put the launch in a package script,
+     `nook-run -- <raw command>`. Do not write `command` in `nook.toml` by
+     default. Read the JavaScript
      section of [configuration](references/configuration.md).
    - **Native workspace:** use the version 2 manifest and `nook run`; Nook starts
      the declared commands. Read [workspaces](references/workspaces.md).
