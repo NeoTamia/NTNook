@@ -14,6 +14,21 @@
     dependencyDashboardApproval: true,
   },
   dependencyDashboardApproval: false,
+  // Renovate merges once every check on the pull request is green. GitHub's own
+  // auto-merge is not used: no check is required on dev, so it would not wait.
+  platformAutomerge: false,
+  packageRules: [
+    {
+      matchUpdateTypes: ['patch'],
+      automerge: true,
+    },
+    {
+      // A 0.x minor release may break the API, so it stays manual.
+      matchUpdateTypes: ['minor'],
+      matchCurrentVersion: '!/^v?0\\./',
+      automerge: true,
+    },
+  ],
   dependencyDashboard: {
     labels: [
       '📌 dependencies',
