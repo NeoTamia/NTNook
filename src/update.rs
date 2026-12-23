@@ -243,7 +243,7 @@ fn install_latest(force: bool, output: &mut impl Write) -> Result<i32, Error> {
         {
             writeln!(
                 output,
-                "run `nook refresh` to update completions and skills"
+                "run `nook refresh` to update completions and check agent skills"
             )?;
         }
     }
@@ -271,7 +271,9 @@ fn report_installed_release(version: &str, output: &mut impl Write) -> io::Resul
             output,
             "downloaded nook {version}; update from {CURRENT_VERSION} is scheduled after this process exits"
         )
-    }
+    }?;
+    // The deferred refresh has no console to report an outdated skill to.
+    writeln!(output, "then run `nook refresh` to check your agent skill")
 }
 
 fn cached_or_fetch() -> Option<String> {

@@ -62,8 +62,8 @@ pub(crate) enum Command {
     Config(ConfigArgs),
     /// Generate shell completion scripts.
     Completions(CompletionsArgs),
-    /// Update installed shell completions and agent skills to this version.
-    Refresh,
+    /// Update shell completions and report outdated agent skills.
+    Refresh(RefreshArgs),
     /// Update the nook binary from GitHub Releases.
     Update(UpdateArgs),
 }
@@ -172,6 +172,13 @@ pub(crate) struct UpdateArgs {
     /// Reinstall the latest release even if this version is already current.
     #[arg(long)]
     pub(crate) force: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RefreshArgs {
+    /// Also rewrite outdated personal copies of the agent skill.
+    #[arg(long)]
+    pub(crate) skill: bool,
 }
 
 #[derive(Debug, Args)]
@@ -516,7 +523,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
     };
     if !matches!(
         command,
-        Command::Completions(_) | Command::Update(_) | Command::Refresh
+        Command::Completions(_) | Command::Update(_) | Command::Refresh(_)
     ) {
         crate::update::warn_if_available(errors);
     }
@@ -527,7 +534,9 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         Command::Update(arguments) => {
             return update_command(arguments, output, errors);
         }
-        Command::Refresh => return Ok(crate::refresh::execute(output, errors)),
+        Command::Refresh(arguments) => {
+            return Ok(crate::refresh::execute(arguments.skill, output, errors));
+        }
         Command::Completions(arguments) => {
             completions_command(arguments, output)?;
             return Ok(0);
@@ -584,7 +593,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         }
         Command::Compose(_) => unreachable!("compose handled above"),
         Command::Config(_) => unreachable!("configuration commands return before loading Caddy"),
-        Command::Init(_) | Command::Completions(_) | Command::Update(_) | Command::Refresh => {
+        Command::Init(_) | Command::Completions(_) | Command::Update(_) | Command::Refresh(_) => {
             unreachable!("commands handled before global configuration return above")
         }
     }

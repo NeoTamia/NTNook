@@ -83,15 +83,14 @@ disable that check.
 
 ## After an update
 
-`nook refresh` rewrites the files which are installed outside the binary to match its version:
+`nook refresh` rewrites the completion scripts written by the release installers, and reports the
+[agent skill](agents.md) copies in `~/.agents/skills/nook`, `~/.claude/skills/nook` and
+`~/.config/opencode/skills/nook` which differ from this version. It does not modify them: run
+`nook refresh --skill` to do so. The previous content of a changed file is kept as `<file>.bak`.
 
-- the completion scripts written by the release installers;
-- the [agent skill](agents.md) copies in `~/.agents/skills/nook`, `~/.claude/skills/nook` and
-  `~/.config/opencode/skills/nook`.
-
-`nook update` runs it with the new binary. Run it yourself after `cargo install`. It never installs
-a file which is not already there, leaves symbolic links alone, skips project copies, and keeps the
-previous content of a changed file as `<file>.bak`.
+`nook update` runs `nook refresh` with the new binary. On Windows, or after `cargo install`, run it
+yourself to see the skill report. Nothing is ever installed for the first time, and symbolic links
+and project copies are left alone.
 
 ## Shell completion
 

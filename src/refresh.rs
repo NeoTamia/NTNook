@@ -32,8 +32,9 @@ const SKILL: &[(&str, &str)] = &[
     ),
 ];
 
-/// Only refreshes what is already there: nothing is installed for the first time.
-pub(crate) fn execute(output: &mut impl Write, errors: &mut impl Write) -> i32 {
+/// Only touches what is already there: nothing is installed for the first time.
+/// Agent skills may hold the user's edits, so they are rewritten only on request.
+pub(crate) fn execute(update_skill: bool, output: &mut impl Write, errors: &mut impl Write) -> i32 {
     let mut failed = false;
     let mut report = |path: &Path, result: io::Result<bool>| match result {
         Ok(true) => {
@@ -56,8 +57,23 @@ pub(crate) fn execute(output: &mut impl Write, errors: &mut impl Write) -> i32 {
             report(&path, result);
         }
     }
+    let mut outdated = Vec::new();
     for directory in skill_directories() {
-        report(&directory, refresh_skill(&directory));
+        if !is_outdated(&directory) {
+            continue;
+        }
+        if update_skill {
+            report(&directory, write_skill(&directory));
+        } else {
+            outdated.push(directory);
+        }
+    }
+    for directory in outdated {
+        let _ = writeln!(
+            output,
+            "the Nook agent skill in {} differs from this version; run `nook refresh --skill` to update it",
+            directory.display()
+        );
     }
     i32::from(failed)
 }
@@ -112,14 +128,19 @@ fn skill_directories() -> Vec<PathBuf> {
     .collect()
 }
 
-fn refresh_skill(directory: &Path) -> io::Result<bool> {
+fn is_outdated(directory: &Path) -> bool {
     // A linked skill is managed by whoever linked it, possibly a source checkout.
     let is_link = fs::symlink_metadata(directory).is_ok_and(|m| m.file_type().is_symlink());
     let installed = fs::read_to_string(directory.join("SKILL.md"))
         .is_ok_and(|text| text.lines().any(|line| line == "name: nook"));
-    if is_link || !installed {
-        return Ok(false);
-    }
+    !is_link
+        && installed
+        && SKILL.iter().any(|(name, contents)| {
+            fs::read(directory.join(name)).map_or(true, |current| current != contents.as_bytes())
+        })
+}
+
+fn write_skill(directory: &Path) -> io::Result<bool> {
     fs::create_dir_all(directory.join("references"))?;
     let mut changed = false;
     for (name, contents) in SKILL {

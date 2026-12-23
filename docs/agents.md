@@ -44,7 +44,7 @@ Copy-Item -LiteralPath '../NTNook/skills/nook' -Destination $destination -Recurs
 
 Copies work without symlink privileges on Windows. To update, compare the
 installed folder against the selected source and replace only that installation
-after reviewing local edits. [`nook refresh`](installation.md#after-an-update)
+after reviewing local edits. [`nook refresh --skill`](installation.md#after-an-update)
 does this for personal copies. To uninstall, remove only the skill you installed;
 no Nook state or application configuration needs removing.
 

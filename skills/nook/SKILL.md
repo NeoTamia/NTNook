@@ -65,7 +65,8 @@ Report pending cleanup explicitly; do not claim success from an exit code alone.
 Commands are `run`, `compose`, `init`, `list`, `url`, `status`, `doctor`, `stop`,
 `prune`, `alias`, `tunnel`, `tailscale`, `config`, `ca export`, `mcp`,
 `completions`, `refresh` and `update`; follow their installed `--help`, since an
-older binary may lack some. `update` replaces the binary and `refresh` rewrites
-installed completions and skills: run them only when asked. For `url`, `mcp` and
+older binary may lack some. `update` replaces the binary, `refresh` rewrites
+installed completions and `refresh --skill` rewrites this skill: run them only
+when asked. For `url`, `mcp` and
 `list/status --read-only --json`, see
 [verification](references/verification.md). There is no `nook logs` command.

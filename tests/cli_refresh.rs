@@ -1,4 +1,4 @@
-//! `nook refresh` only updates files that are already installed.
+//! `nook refresh` only updates installed files, and the agent skill only on request.
 
 use std::fs;
 use std::process::Command;
@@ -18,9 +18,10 @@ fn refreshes_installed_files_and_creates_nothing_else() {
     fs::write(skill.join("SKILL.md"), "---\nname: nook\n---\nold\n").unwrap();
     fs::write(&completion, "old").unwrap();
 
-    let refresh = || {
+    let refresh = |arguments: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_nook"))
             .arg("refresh")
+            .args(arguments)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("LOCALAPPDATA", &home)
@@ -31,15 +32,19 @@ fn refreshes_installed_files_and_creates_nothing_else() {
         String::from_utf8(output.stdout).unwrap()
     };
 
-    assert_eq!(refresh().matches("refreshed ").count(), 2);
+    let first = refresh(&[]);
+    assert!(first.contains("nook refresh --skill"), "{first}");
+    assert!(fs::read_to_string(&completion).unwrap().contains("refresh"));
+    assert!(!skill.join("references").exists());
+
+    assert!(refresh(&["--skill"]).contains("refreshed "));
     assert!(skill.join("references/recovery.md").is_file());
     assert!(
         fs::read_to_string(skill.join("SKILL.md.bak"))
             .unwrap()
             .contains("old")
     );
-    assert!(fs::read_to_string(&completion).unwrap().contains("refresh"));
     assert!(!home.join(".claude").exists());
-    assert_eq!(refresh(), "");
+    assert_eq!(refresh(&[]), "");
     fs::remove_dir_all(&home).unwrap();
 }
