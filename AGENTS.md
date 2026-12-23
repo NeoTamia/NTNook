@@ -14,3 +14,9 @@ writable by `nook init`:
 - Document the key in the relevant page under `docs/`.
 
 A setting that only `nook run` accepts, without `nook init` writing it, is incomplete.
+
+## Agent skill
+
+A feature that changes what a user can run or configure also updates `skills/nook`
+in the same change. A new file under `skills/nook/references` is also listed in
+`src/refresh.rs`, so `nook refresh` installs it.

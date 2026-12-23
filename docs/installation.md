@@ -81,11 +81,23 @@ cargo install ntnook --locked --force
 Nook prints a notice on stderr when an update is available. Set `NOOK_DISABLE_UPDATE_CHECK=1` to
 disable that check.
 
+## After an update
+
+`nook refresh` rewrites the files which are installed outside the binary to match its version:
+
+- the completion scripts written by the release installers;
+- the [agent skill](agents.md) copies in `~/.agents/skills/nook`, `~/.claude/skills/nook` and
+  `~/.config/opencode/skills/nook`.
+
+`nook update` runs it with the new binary. Run it yourself after `cargo install`. It never installs
+a file which is not already there, leaves symbolic links alone, skips project copies, and keeps the
+previous content of a changed file as `<file>.bak`.
+
 ## Shell completion
 
 The release installers already set up completion. For Cargo or source installations, generate the
-scripts yourself. They follow the commands and options of the installed version, so regenerate them
-after each update.
+scripts yourself. They follow the commands and options of the installed version, so run `nook refresh`
+or regenerate them after each update.
 
 Current session only:
 

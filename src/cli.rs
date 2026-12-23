@@ -62,6 +62,8 @@ pub(crate) enum Command {
     Config(ConfigArgs),
     /// Generate shell completion scripts.
     Completions(CompletionsArgs),
+    /// Update installed shell completions and agent skills to this version.
+    Refresh,
     /// Update the nook binary from GitHub Releases.
     Update(UpdateArgs),
 }
@@ -512,7 +514,10 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         }
         command => command,
     };
-    if !matches!(command, Command::Completions(_) | Command::Update(_)) {
+    if !matches!(
+        command,
+        Command::Completions(_) | Command::Update(_) | Command::Refresh
+    ) {
         crate::update::warn_if_available(errors);
     }
     let command = match command {
@@ -522,6 +527,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         Command::Update(arguments) => {
             return update_command(arguments, output, errors);
         }
+        Command::Refresh => return Ok(crate::refresh::execute(output, errors)),
         Command::Completions(arguments) => {
             completions_command(arguments, output)?;
             return Ok(0);
@@ -578,7 +584,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         }
         Command::Compose(_) => unreachable!("compose handled above"),
         Command::Config(_) => unreachable!("configuration commands return before loading Caddy"),
-        Command::Init(_) | Command::Completions(_) | Command::Update(_) => {
+        Command::Init(_) | Command::Completions(_) | Command::Update(_) | Command::Refresh => {
             unreachable!("commands handled before global configuration return above")
         }
     }
@@ -974,6 +980,12 @@ fn update_command(
         output,
         errors,
     )?)
+}
+
+pub(crate) fn completion_script(shell: CompletionShell) -> io::Result<Vec<u8>> {
+    let mut script = Vec::new();
+    completions_command(CompletionsArgs { shell }, &mut script)?;
+    Ok(script)
 }
 
 fn completions_command(arguments: CompletionsArgs, output: &mut impl Write) -> io::Result<()> {

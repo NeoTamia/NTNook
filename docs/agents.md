@@ -44,7 +44,8 @@ Copy-Item -LiteralPath '../NTNook/skills/nook' -Destination $destination -Recurs
 
 Copies work without symlink privileges on Windows. To update, compare the
 installed folder against the selected source and replace only that installation
-after reviewing local edits. To uninstall, remove only the skill you installed;
+after reviewing local edits. [`nook refresh`](installation.md#after-an-update)
+does this for personal copies. To uninstall, remove only the skill you installed;
 no Nook state or application configuration needs removing.
 
 The optional external `skills` CLI can install from that local checkout:
@@ -98,7 +99,7 @@ Check the installed binary's help before using these additions; the skill's
 baseline remains usable with older versions. MCP does not launch or stop apps.
 Read-only inspection is available through [`nook doctor`](diagnostics.md), and
 labelled Docker Compose services through [`nook compose`](compose.md).
-Cloudflare named tunnels remain a separate future milestone.
+Stable URLs on your own domain use [Cloudflare named tunnels](exposure/cloudflare.md).
 
 Existing LAN, standalone Tailscale Serve/Funnel and
 [Cloudflare Quick Tunnels](exposure/cloudflare.md) and [ngrok](exposure/ngrok.md) are available.

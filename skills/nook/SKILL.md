@@ -3,7 +3,7 @@ name: nook
 description: Run, test, and diagnose project applications with Nook, including native workspaces, existing task runners, and concurrent Git worktrees. Use for Nook local URLs, readiness, logs, and owned cleanup; not for contributing to Nook itself.
 metadata:
   compatibility: Linux or Windows x86-64, system Nook and an existing Caddy 2.11.x.
-  contract-baseline: a2a4ce5e6e65145dfc880c626e2903a1211d38d3
+  contract-baseline: 581400ba3af353344e882b44c0920a9ceb3b29ad
 ---
 
 # Use Nook in a project
@@ -27,6 +27,8 @@ prepared once; ordinary development then uses `nook run`.
    - **Existing task runner:** keep its graph and scripts, and use
      `nook run --runner -- <root command>`. Read the runner section in
      [workspaces](references/workspaces.md) before changing package scripts.
+   - **Docker Compose stack:** use `nook compose up`. Read
+     [compose](references/compose.md).
    - **Concurrent worktrees:** enable `--worktree` or the existing manifest
      setting. Read the worktree section in [workspaces](references/workspaces.md).
 4. Start that command once in a session you can track and stop. Record its
@@ -60,9 +62,10 @@ Report pending cleanup explicitly; do not claim success from an exit code alone.
 
 ## Available interface
 
-Use `run`, `init`, `list`, `status`, `stop`, `prune`, `alias`, `config`, and
-`ca export` as documented by their installed `--help`. When the installed binary
-also exposes `url`, `mcp`, or `list/status --read-only --json`, follow the optional
-structured-discovery guidance in [verification](references/verification.md).
-The CLI launch workflow remains usable without these capabilities. There is no
-`nook logs`, `nook doctor`, or Compose orchestration command in this contract.
+Commands are `run`, `compose`, `init`, `list`, `url`, `status`, `doctor`, `stop`,
+`prune`, `alias`, `tunnel`, `tailscale`, `config`, `ca export`, `mcp`,
+`completions`, `refresh` and `update`; follow their installed `--help`, since an
+older binary may lack some. `update` replaces the binary and `refresh` rewrites
+installed completions and skills: run them only when asked. For `url`, `mcp` and
+`list/status --read-only --json`, see
+[verification](references/verification.md). There is no `nook logs` command.

@@ -16,6 +16,7 @@ mod operation;
 mod platform;
 mod process;
 mod reconcile;
+mod refresh;
 mod state;
 mod tailscale;
 mod tunnel;

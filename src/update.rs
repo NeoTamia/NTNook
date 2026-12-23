@@ -231,6 +231,22 @@ fn install_latest(force: bool, output: &mut impl Write) -> Result<i32, Error> {
     let binary = extract_nook(&archive)?;
     replace_binary(&executable, &binary)?;
     report_installed_release(&release.version, output)?;
+    // This process still holds the old definitions; the new binary does the refresh.
+    // On Windows the deferred replacement script runs it instead.
+    #[cfg(not(windows))]
+    {
+        output.flush()?;
+        if !std::process::Command::new(&executable)
+            .arg("refresh")
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            writeln!(
+                output,
+                "run `nook refresh` to update completions and skills"
+            )?;
+        }
+    }
     Ok(0)
 }
 
@@ -556,6 +572,7 @@ while ($true) {
     }
     try {
         Move-Item -LiteralPath $env:NOOK_UPDATE_SOURCE -Destination $destination -Force
+        try { & $destination refresh } catch {}
         break
     } catch {
         $moveError = $_
