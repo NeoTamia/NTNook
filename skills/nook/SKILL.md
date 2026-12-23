@@ -1,6 +1,6 @@
 ---
 name: nook
-description: Run, test, and diagnose project applications with Nook, including native workspaces, existing task runners, and concurrent Git worktrees. Use for Nook local URLs, readiness, logs, and owned cleanup; not for contributing to Nook itself.
+description: Set up, run, test, and diagnose project applications with Nook, including native workspaces, existing task runners, and concurrent Git worktrees. Use for Nook local URLs, readiness, logs, and owned cleanup; not for contributing to Nook itself.
 metadata:
   compatibility: Linux or Windows x86-64, system Nook and an existing Caddy 2.11.x.
   contract-baseline: 581400ba3af353344e882b44c0920a9ceb3b29ad
@@ -22,6 +22,11 @@ prepared once; ordinary development then uses `nook run`.
    - **One app:** use its existing Nook script or `nook run`. Read
      [configuration](references/configuration.md) when choosing argv, ports,
      configuration files, or platform-specific settings.
+   - **Setting up a JavaScript project** (it has a `package.json`): add the
+     `@neotamia/nook-run` dev dependency with the project's package manager and
+     put the launch in a package script, `nook-run --name <app> -- <raw command>`.
+     Do not write `command` in `nook.toml` by default. Read the JavaScript
+     section of [configuration](references/configuration.md).
    - **Native workspace:** use the version 2 manifest and `nook run`; Nook starts
      the declared commands. Read [workspaces](references/workspaces.md).
    - **Existing task runner:** keep its graph and scripts, and use

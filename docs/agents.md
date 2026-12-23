@@ -1,8 +1,10 @@
 # Use Nook with coding agents
 
 Install the portable [Nook skill](../skills/nook/SKILL.md) in the **project that
-uses Nook**. It teaches application launch, URL discovery, testing, diagnosis
-and owned cleanup. It is not a contribution guide for the NTNook repository.
+uses Nook**. It teaches project setup, application launch, URL discovery,
+testing, diagnosis and owned cleanup. In a JavaScript project, setup puts the
+launch in a `package.json` script through
+[`@neotamia/nook-run`](../packages/nook-run/README.md) rather than in `nook.toml`. It is not a contribution guide for the NTNook repository.
 Caddy and its CA remain a one-time machine setup; normal usage is `nook run`.
 
 ## Install and discover
