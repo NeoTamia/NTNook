@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.1](https://github.com/NeoTamia/NTNook/compare/v0.14.0...v0.14.1) (2026-12-23)
+
+
+### 📚 Documentation
+
+* **skill:** Generate nook.toml with nook init in javascript projects ([e1074e8](https://github.com/NeoTamia/NTNook/commit/e1074e835655165fc20d112bc10015cba48c3760))
+* **skill:** Set up javascript projects with nook-run ([17fd540](https://github.com/NeoTamia/NTNook/commit/17fd5409311e3bea1c49e383779c7c993b78f102))
+
 ## [0.14.0](https://github.com/NeoTamia/NTNook/compare/v0.13.0...v0.14.0) (2026-12-23)
 
 

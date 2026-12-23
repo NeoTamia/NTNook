@@ -1,5 +1,48 @@
 # Configuration and one-app launches
 
+## Set up a JavaScript project
+
+When a project has a `package.json`, the launch belongs in a package script,
+not in `nook.toml`. Install the wrapper as a dev dependency with the project's
+package manager (the one its lockfile or `packageManager` field names):
+
+```sh
+pnpm add --save-dev @neotamia/nook-run
+# or: npm install --save-dev @neotamia/nook-run
+# or: yarn add --dev @neotamia/nook-run
+# or: bun add --dev @neotamia/nook-run
+```
+
+Then generate `nook.toml` with `nook init`, without argv. The generated file
+holds the name and lists every other option (worktree, TLS, LAN, tunnel, ports)
+commented out, ready to enable later. Keep that generated file rather than a
+hand-written minimal one, and do not overwrite an existing `nook.toml`:
+
+```sh
+nook init --name web
+```
+
+Do not write `command` in `nook.toml` by default; leave the generated
+`# command = ...` line commented. Wrap the raw server command in the script
+developers already use:
+
+```json
+{"scripts":{"dev":"nook-run -- vite"}}
+```
+
+The name comes from `nook.toml`, so the script does not repeat `--name`. A
+command passed after `--` takes precedence over `command` in `nook.toml`.
+Wrap the raw command itself (`vite`, `next dev`, `node server.js`), not another
+script that calls the same one, to avoid recursive launches. The supported Node
+baseline is 22. `nook-run` accepts the `nook run` flags before `--`, but shared
+settings belong in `nook.toml`.
+
+The wrapper invokes the system Nook through PATH and preserves its result. If
+Nook is absent outside a workspace session, it warns and runs the command after
+`--` directly, without Nook domains or HTTPS. With a workspace session marker,
+missing Nook or an invalid session fails instead of starting an unmanaged app.
+A Nook/Caddy/application failure is not a reason to retry outside the proxy.
+
 ## Reuse the project's command
 
 For a project with an existing raw `dev:app` script:
@@ -13,7 +56,8 @@ server. Nook does not inspect arbitrary package scripts. Automatic Vite, Nuxt
 and Astro alignment applies to recognized CLI argv; it does not add another
 framework integration or rewrite framework configuration.
 
-For a server that already honors those variables, a complete `nook.toml` is:
+Without a `package.json`, for a server that already honors those variables,
+a complete `nook.toml` is:
 
 ```toml
 format_version = 1
@@ -60,22 +104,6 @@ The first command loads only the explicit file. The second requires and overlays
 the neighboring `nook.local.toml`; `--local` cannot be used without `--config`.
 When configuring a project, keep workstation-specific local files out of Git.
 Nook does not update `.gitignore` for you.
-
-## JavaScript wrapper
-
-Install `@neotamia/nook-run` with the project's package manager when a portable
-package script is wanted (for example `npm install --save-dev @neotamia/nook-run`).
-Its supported Node baseline is 22. A package script can be:
-
-```json
-{"scripts":{"dev":"nook-run -- node server.js"}}
-```
-
-The wrapper invokes the system Nook through PATH and preserves its result. If
-Nook is absent outside a workspace session, it warns and runs the command after
-`--` directly, without Nook domains or HTTPS. With a workspace session marker,
-missing Nook or an invalid session fails instead of starting an unmanaged app.
-A Nook/Caddy/application failure is not a reason to retry outside the proxy.
 
 ## Prepared machine and platform differences
 
