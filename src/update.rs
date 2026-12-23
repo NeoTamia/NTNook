@@ -591,6 +591,8 @@ while ($true) {
         Start-Sleep -Milliseconds 50
     }
 }
+# The binary is in place: a failed refresh must not fail the update.
+exit 0
 "#;
 
 #[cfg(windows)]
