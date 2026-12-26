@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.14.2](https://github.com/NeoTamia/NTNook/compare/v0.14.1...v0.14.2) (2026-12-26)
+
+
+### 🔧 Build System
+
+* **deps:** Update dependency node to v24.24.0 ([#80](https://github.com/NeoTamia/NTNook/issues/80)) ([4612f79](https://github.com/NeoTamia/NTNook/commit/4612f79d770a1f596daeea95369a9a3727423ccc))
+* **deps:** Update pnpm to v12.30.1 ([#82](https://github.com/NeoTamia/NTNook/issues/82)) ([c367ed1](https://github.com/NeoTamia/NTNook/commit/c367ed18eb981ec60c5927db0713e51be546c63a))
+* **deps:** Update rust crate libc to v0.2.192 ([#122](https://github.com/NeoTamia/NTNook/issues/122)) ([699c4b5](https://github.com/NeoTamia/NTNook/commit/699c4b526069a2b14aa763ff9981ce83a2422a87))
+* **deps:** Update rust crate rmcp to v3.17.0 ([#105](https://github.com/NeoTamia/NTNook/issues/105)) ([e8a1bc0](https://github.com/NeoTamia/NTNook/commit/e8a1bc01d901264cdf870ebe97cbc55768a63ca8))
+* **deps:** Update rust crate socket2 to v0.6.7 ([#115](https://github.com/NeoTamia/NTNook/issues/115)) ([34a32ee](https://github.com/NeoTamia/NTNook/commit/34a32ee168faa65c58bf8baf6ac69c6891c61c71))
+* **deps:** Update rust crate tar to v0.4.47 ([#119](https://github.com/NeoTamia/NTNook/issues/119)) ([c6e3319](https://github.com/NeoTamia/NTNook/commit/c6e3319dd23d6c3a64aae4fde9946b05c9a294b5))
+* **deps:** Update rust crate tokio to v1.55.0 ([#116](https://github.com/NeoTamia/NTNook/issues/116)) ([c26361c](https://github.com/NeoTamia/NTNook/commit/c26361c3d52ee25871def33ca8221ab149eea431))
+* **deps:** Update rust crate uuid to v1.30.0 ([#124](https://github.com/NeoTamia/NTNook/issues/124)) ([3f2099f](https://github.com/NeoTamia/NTNook/commit/3f2099f51f4936bd8c379975d1ee2f1afbe82db7))
+* **deps:** Update rust crate zip to v9.10.1 ([#125](https://github.com/NeoTamia/NTNook/issues/125)) ([138f299](https://github.com/NeoTamia/NTNook/commit/138f2990e0f18842359f3545da5fbe5bdb89b97b))
+
 ## [0.14.1](https://github.com/NeoTamia/NTNook/compare/v0.14.0...v0.14.1) (2026-12-23)
 
 
