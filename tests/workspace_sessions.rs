@@ -108,7 +108,9 @@ if os.environ.get('TEST_TTY'):
     record(role + '-tty', str(int(os.isatty(0))))
 while True:
     if pathlib.Path('read-stdin').exists():
-        os.read(0, 1)
+        data = os.read(0, 1)
+        record(role + '-stdin-read', str(len(data)))
+        pathlib.Path('read-stdin').unlink()
     if pathlib.Path('exit-api').exists() and role == 'api':
         sys.exit(23)
     time.sleep(.01)
@@ -515,13 +517,20 @@ os.execv(sys.argv[1],sys.argv[1:])",
         let foreground =
             || unsafe { libc::tcgetpgrp(fixture.terminal.as_ref().unwrap().as_raw_fd()) };
         assert_eq!(foreground(), runner, "a member stole the runner's terminal");
-        for file in ["api/api-tty", "web/web-tty", "task-tty"] {
+        // Session members get null stdin (not a tty); the runner's direct
+        // child still inherits the terminal.
+        for file in ["api/api-tty", "web/web-tty"] {
             assert_eq!(
                 fs::read_to_string(fixture.path(file)).unwrap(),
-                "1",
-                "{file} must inherit stdin"
+                "0",
+                "{file} must have null stdin"
             );
         }
+        assert_eq!(
+            fs::read_to_string(fixture.path("task-tty")).unwrap(),
+            "1",
+            "task-tty must inherit stdin"
+        );
         let api = fixture.pid("api/api-pid");
         let web = fixture.pid("web/web-pid");
         assert_eq!(unsafe { libc::getpgid(api) }, api);
@@ -538,9 +547,16 @@ os.execv(sys.argv[1],sys.argv[1:])",
             runner,
             "resume stole the terminal"
         );
-        // Background terminal reads stop only the member, never the runner.
+        // Members read EOF from /dev/null and stay running; the runner keeps
+        // the foreground and is never stopped by a member's stdin read.
         fs::write(fixture.path("api/read-stdin"), "").unwrap();
-        fixture.until(|_| stopped(api));
+        fixture.until(|f| f.path("api/api-stdin-read").exists());
+        assert_eq!(
+            fs::read_to_string(fixture.path("api/api-stdin-read")).unwrap(),
+            "0",
+            "member stdin read must return EOF"
+        );
+        assert!(!stopped(api), "member with null stdin must not be stopped");
         assert!(!stopped(runner), "background member stopped the runner");
         assert_eq!(
             unsafe { libc::tcgetpgrp(fixture.terminal.as_ref().unwrap().as_raw_fd()) },
