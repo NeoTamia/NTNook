@@ -1427,17 +1427,6 @@ fn spawn_child_options(
             .env_remove("NGROK_AUTHTOKEN")
             .env_remove("NGROK_API_KEY");
     }
-    if prefix.is_some() || auxiliary {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-    } else {
-        command
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-    }
     // Session members keep the runner's inherited streams, but must never
     // take its foreground or propagate a background stdin stop to its group.
     // The root runner carries SESSION_VARIABLE; only members carry PROCESS_VARIABLE.
@@ -1446,6 +1435,24 @@ fn spawn_child_options(
         && !environment
             .iter()
             .any(|(key, _)| key == crate::workspace_session::PROCESS_VARIABLE);
+    if prefix.is_some() || auxiliary {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    } else {
+        // Workspace session members run in a background process group; inheriting
+        // stdin would suspend them with SIGTTIN when the child reads from it.
+        let stdin = if terminal_job_control {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        };
+        command
+            .stdin(stdin)
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+    }
     configure_child(&mut command, terminal_job_control);
     // Acquire before spawn: Command::spawn only returns after exec, so the
     // child claims the TTY in pre_exec. Nook keeps SIGTTOU ignored so later
