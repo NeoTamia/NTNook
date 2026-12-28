@@ -120,11 +120,11 @@ stops can therefore take longer than two seconds in total.
 
 The root command retains the terminal foreground. Session members inherit the
 runner's stdout and stderr without claiming the terminal, so the runner keeps
-its native output formatting. Members get an empty stdin ( `/dev/null` ) instead
+its native output formatting. Members get an empty stdin (`/dev/null`) instead
 of the terminal, so interactive shortcuts inside member processes do not work
-and background members are never suspended by SIGTTIN. Use the runner's input
-controls for interactive tasks. Standalone commands keep their normal terminal
-job control.
+and reading stdin does not suspend them. Tools that exit when stdin closes need
+their keep-alive option. Use the runner's input controls for interactive tasks.
+Standalone commands keep their normal terminal job control.
 
 The tested Yarn foreach, direct Nx and Lerna continuous-task configurations keep
 persistent siblings alive after a member error. Nook keeps the session and its
