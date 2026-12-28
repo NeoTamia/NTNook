@@ -1,6 +1,6 @@
 //! Global/project configuration and canonical application-name resolution.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
@@ -13,6 +13,7 @@ use std::process::Command;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::RunArgs;
@@ -48,6 +49,10 @@ pub(crate) enum Error {
     Parse {
         path: PathBuf,
         source: toml::de::Error,
+    },
+    EditParse {
+        path: PathBuf,
+        source: toml_edit::TomlError,
     },
     UnsupportedVersion {
         path: PathBuf,
@@ -88,6 +93,11 @@ impl fmt::Display for Error {
                 write!(formatter, "cannot write {}: {source}", path.display())
             }
             Self::Parse { path, source } => write!(
+                formatter,
+                "invalid configuration {}: {source}",
+                path.display()
+            ),
+            Self::EditParse { path, source } => write!(
                 formatter,
                 "invalid configuration {}: {source}",
                 path.display()
@@ -134,6 +144,7 @@ impl std::error::Error for Error {
         match self {
             Self::Read { source, .. } | Self::Write { source, .. } => Some(source),
             Self::Parse { source, .. } => Some(source),
+            Self::EditParse { source, .. } => Some(source),
             Self::Serialize(error) => Some(error),
             _ => None,
         }
@@ -165,6 +176,63 @@ pub(crate) struct ProjectConfig {
     pub(crate) env: Option<BTreeMap<String, String>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum OutputUrl {
+    Local,
+    Lan,
+    Public,
+    Tailscale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LanIpMode {
+    Auto,
+    All,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ColorMode {
+    Auto,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct OutputSettings {
+    pub(crate) show: BTreeSet<OutputUrl>,
+    pub(crate) lan_ips: LanIpMode,
+    pub(crate) color: ColorMode,
+}
+
+impl Default for OutputSettings {
+    fn default() -> Self {
+        Self {
+            show: BTreeSet::from([
+                OutputUrl::Local,
+                OutputUrl::Lan,
+                OutputUrl::Public,
+                OutputUrl::Tailscale,
+            ]),
+            lan_ips: LanIpMode::Auto,
+            color: ColorMode::Auto,
+        }
+    }
+}
+
+impl OutputSettings {
+    fn validate(&self) -> Result<(), String> {
+        if self.show.is_empty() {
+            return Err("at least one URL category is required".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(dead_code)]
@@ -173,6 +241,10 @@ pub(crate) struct GlobalConfig {
     pub(crate) cloudflare: crate::tunnel::Settings,
     #[serde(default)]
     pub(crate) ngrok: crate::ngrok::Settings,
+    #[serde(default)]
+    pub(crate) output: OutputSettings,
+    #[serde(skip)]
+    pub(crate) output_needs_migration: bool,
     format_version: u32,
     pub(crate) caddy_admin: String,
     pub(crate) https_server: Option<String>,
@@ -216,6 +288,8 @@ impl Default for GlobalConfig {
         Self {
             cloudflare: Default::default(),
             ngrok: Default::default(),
+            output: Default::default(),
+            output_needs_migration: false,
             format_version: FORMAT_VERSION,
             caddy_admin: DEFAULT_CADDY_ADMIN.to_owned(),
             https_server: None,
@@ -257,10 +331,100 @@ pub(crate) fn load_global() -> Result<GlobalConfig, Error> {
     let Some(contents) = read_optional(&path)? else {
         return Ok(GlobalConfig::default());
     };
-    let config: GlobalConfig = parse(&path, &contents)?;
+    let mut config: GlobalConfig = parse(&path, &contents)?;
+    config.output_needs_migration = output_migration_needed(&path, &contents)?;
     validate_version(&path, config.format_version)?;
     validate_global(&config)?;
     Ok(config)
+}
+
+fn output_migration_needed(path: &Path, contents: &str) -> Result<bool, Error> {
+    migrate_output_contents(path, contents).map(|(_, changed)| changed)
+}
+
+fn migrate_output_contents(path: &Path, contents: &str) -> Result<(String, bool), Error> {
+    let mut document = contents
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|source| Error::EditParse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let defaults = OutputSettings::default();
+    let mut changed = false;
+    let root = document.as_table_mut();
+    if !root.contains_key("output") {
+        root.insert("output", toml_edit::Item::Table(toml_edit::Table::new()));
+        changed = true;
+    }
+    let output = root
+        .get_mut("output")
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .ok_or_else(|| Error::InvalidGlobal {
+            field: "output",
+            reason: "expected a table".into(),
+        })?;
+    if !output.contains_key("show") {
+        let mut show = toml_edit::Array::new();
+        for category in &defaults.show {
+            show.push(
+                category
+                    .to_possible_value()
+                    .expect("output categories have clap values")
+                    .get_name(),
+            );
+        }
+        output.insert("show", toml_edit::value(show));
+        changed = true;
+    }
+    if !output.contains_key("lan_ips") {
+        output.insert(
+            "lan_ips",
+            toml_edit::value(
+                defaults
+                    .lan_ips
+                    .to_possible_value()
+                    .expect("LAN IP modes have clap values")
+                    .get_name(),
+            ),
+        );
+        changed = true;
+    }
+    if !output.contains_key("color") {
+        output.insert(
+            "color",
+            toml_edit::value(
+                defaults
+                    .color
+                    .to_possible_value()
+                    .expect("color modes have clap values")
+                    .get_name(),
+            ),
+        );
+        changed = true;
+    }
+    let migrated = document.to_string();
+    let migrated = if contents.contains("\r\n") {
+        migrated.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        migrated
+    };
+    Ok((migrated, changed))
+}
+
+pub(crate) fn migrate_global() -> Result<(PathBuf, bool), Error> {
+    let path = global_config_path()?;
+    let Some(contents) = read_optional(&path)? else {
+        write_global_at(&path, &GlobalConfig::default(), false)?;
+        return Ok((path, true));
+    };
+    let (migrated, changed) = migrate_output_contents(&path, &contents)?;
+    if changed {
+        let config: GlobalConfig = parse(&path, &migrated)?;
+        validate_version(&path, config.format_version)?;
+        validate_global(&config)?;
+        write_contents_at(&path, &migrated, true)?;
+    }
+    Ok((path, changed))
 }
 
 pub(crate) fn global_config_path() -> Result<PathBuf, Error> {
@@ -280,6 +444,10 @@ pub(crate) fn write_global(config: &GlobalConfig, force: bool) -> Result<PathBuf
 
 fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<(), Error> {
     let contents = format_global(config)?;
+    write_contents_at(path, &contents, force)
+}
+
+fn write_contents_at(path: &Path, contents: &str, force: bool) -> Result<(), Error> {
     let parent = path.parent().ok_or_else(|| Error::Write {
         path: path.to_path_buf(),
         source: io::Error::new(
@@ -291,6 +459,7 @@ fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<()
         path: parent.to_path_buf(),
         source,
     })?;
+    let mut existing_permissions = None;
     if let Ok(metadata) = fs::symlink_metadata(path) {
         if !force {
             return Err(Error::Write {
@@ -310,6 +479,7 @@ fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<()
                 ),
             });
         }
+        existing_permissions = Some(metadata.permissions());
     }
     let temporary = parent.join(format!(".config.toml.{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
@@ -320,11 +490,21 @@ fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<()
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o644);
+            options.mode(0o600);
         }
         let mut file = options.open(&temporary)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
+        drop(file);
+        if let Some(permissions) = existing_permissions {
+            fs::set_permissions(&temporary, permissions)?;
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))?;
+            }
+        }
         if force {
             crate::platform::replace_file(&temporary, path)?;
         } else {
@@ -342,6 +522,13 @@ fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<()
 }
 
 fn validate_global(config: &GlobalConfig) -> Result<(), Error> {
+    config
+        .output
+        .validate()
+        .map_err(|reason| Error::InvalidGlobal {
+            field: "output",
+            reason,
+        })?;
     config
         .ngrok
         .validate()
@@ -947,9 +1134,10 @@ fn validate_version(path: &Path, version: u32) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Error, GlobalConfig, ProjectConfig, default_run_bind_address, format_global,
-        global_config_path_with, merge_run, normalize_hostname, resolve_hostname, validate_global,
-        write_global_at,
+        ColorMode, Error, GlobalConfig, LanIpMode, OutputSettings, OutputUrl, ProjectConfig,
+        default_run_bind_address, format_global, global_config_path_with, merge_run,
+        migrate_output_contents, normalize_hostname, output_migration_needed, resolve_hostname,
+        validate_global, write_global_at,
     };
     use crate::cli::{Cli, Command};
     use crate::framework::{Framework, FrameworkChoice};
@@ -996,6 +1184,49 @@ mod tests {
         assert_eq!(config.run_bind_address.to_string(), "127.0.0.1");
         assert_eq!(config.caddy_loopback_host, "127.0.0.1");
         assert_eq!(config.caddy_client_ip_ranges, ["127.0.0.0/8", "::1"]);
+        assert_eq!(config.output, OutputSettings::default());
+        assert_eq!(config.output.lan_ips, LanIpMode::Auto);
+        assert_eq!(config.output.color, ColorMode::Auto);
+        assert!(config.output.show.contains(&OutputUrl::Local));
+        assert!(config.output.show.contains(&OutputUrl::Tailscale));
+    }
+
+    #[test]
+    fn output_migration_detects_missing_settings_without_rejecting_old_configs() {
+        let path = Path::new("config.toml");
+        assert!(output_migration_needed(path, "format_version = 1\n").unwrap());
+        assert!(output_migration_needed(path, "[output]\nshow = [\"local\"]\n").unwrap());
+        assert!(
+            !output_migration_needed(
+                path,
+                "[output]\nshow = [\"local\"]\nlan_ips = \"all\"\ncolor = \"never\"\n",
+            )
+            .unwrap()
+        );
+        let (migrated, changed) = migrate_output_contents(
+            path,
+            "output = { show = [\"local\"] } # keep inline comment\n",
+        )
+        .unwrap();
+        assert!(changed);
+        assert!(migrated.contains("# keep inline comment"));
+        assert!(migrated.contains("lan_ips"));
+        assert!(migrated.contains("color"));
+        let (crlf, changed) =
+            migrate_output_contents(path, "format_version = 1\r\n# keep CRLF\r\n").unwrap();
+        assert!(changed);
+        assert!(crlf.contains("# keep CRLF\r\n"));
+        assert!(!crlf.replace("\r\n", "").contains('\n'));
+
+        let mut config = GlobalConfig::default();
+        config.output.show.clear();
+        assert!(matches!(
+            validate_global(&config),
+            Err(Error::InvalidGlobal {
+                field: "output",
+                ..
+            })
+        ));
     }
 
     #[test]

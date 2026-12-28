@@ -7,6 +7,7 @@ This matrix links product requirements to implementation tickets and checks trac
 | A Linux/Windows Rust binary crate with internal modules and consistent public errors | NOOK-10, NOOK-32, NOOK-53 | Linux check plus `cargo check --target x86_64-pc-windows-msvc`; `src/main.rs` and platform guards |
 | `run` CLI, short form, opaque arguments, and stable help | NOOK-11, NOOK-32 | `cli::tests::*` tests; `cli_alias::help_is_successful_*` |
 | Versioned global/project configuration, management through `nook config`, and CLI → project → default precedence | NOOK-12 | `config::tests::*`, `cli::tests::parses_global_configuration_commands`, and `cli_config` tests |
+| Grouped single-app run URLs, global output preferences, and additive configuration migration | post-MVP | `cli::tests::run_output_*`, `cli::tests::output_preferences_*`, `cli::tests::lan_address_output_*`, `config::tests::output_migration_*`, `cli_config`, `cli_alias::run_*`, and `tailscale_serve::funnel_remains_*` |
 | Name normalized as a DNS label with project/Git/directory fallback | NOOK-17 | `config::tests::name_priority_*`, `normalizes_valid_names`, `rejects_invalid_dns_labels` |
 | Versioned XDG/Windows registry without argv, written atomically and locked | NOOK-15, NOOK-16, NOOK-38, NOOK-53 | `state::tests::*`, including Windows paths, concurrency and temporary-file recovery |
 | Admin API client without starting Caddy and with actionable errors | NOOK-18, NOOK-32 | `caddy::tests::admin_client_*`; `cli_alias::status_has_a_stable_failure_*` |

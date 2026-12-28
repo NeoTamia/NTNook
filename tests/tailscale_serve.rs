@@ -38,7 +38,7 @@ fn main() {
         .skip(1)
         .find(|argument| !argument.starts_with('-'))
         .cloned();
-    let scenarios: [(&str, fn()); 23] = [
+    let scenarios: [(&str, fn()); 24] = [
         (
             "funnel_alias_follows_a_restarted_run_on_the_same_port",
             funnel_alias_follows_a_restarted_run_on_the_same_port,
@@ -46,6 +46,10 @@ fn main() {
         (
             "funnel_run_exports_public_url_and_cleans_up",
             funnel_run_exports_public_url_and_cleans_up,
+        ),
+        (
+            "funnel_remains_visible_when_tailscale_is_hidden",
+            funnel_remains_visible_when_tailscale_is_hidden,
         ),
         (
             "funnel_alias_restores_and_preserves_external_changes",
@@ -295,15 +299,15 @@ fn run_takes_port_443_exports_its_url_and_cleans_up_preserving_exit_code() {
         "Serve must proxy straight to the loopback application"
     );
     assert_eq!(observed["serve"]["TCP"]["443"]["HTTPS"], true);
-    let line = stderr(&run)
-        .lines()
-        .find(|line| line.starts_with("nook: "))
-        .map(str::to_owned)
-        .expect("run information line");
-    assert!(line.contains("url=https://web.localhost"), "{line}");
+    let output = stderr(&run);
+    assert!(output.contains("nook: web.localhost (port "), "{output}");
     assert!(
-        line.contains(&format!("tailscale_url=https://{DNS_NAME}")),
-        "{line}"
+        output.contains("  local      https://web.localhost\n"),
+        "{output}"
+    );
+    assert!(
+        output.contains(&format!("  tailscale  https://{DNS_NAME} (tailnet only)\n")),
+        "{output}"
     );
 
     assert_eq!(world.serve_config(), json!({}));
@@ -348,7 +352,7 @@ fn funnel_run_exports_public_url_and_cleans_up() {
         .unwrap();
     assert_eq!(output.status.code(), Some(42), "{}", describe(&output));
     assert_eq!(read_json(&marker)["url"], format!("https://{DNS_NAME}"));
-    assert!(stderr(&output).contains("exposure=public"));
+    assert!(stderr(&output).contains(" (public Funnel)\n"));
     assert!(
         world
             .tailscale_calls()
@@ -357,6 +361,32 @@ fn funnel_run_exports_public_url_and_cleans_up() {
     );
     assert_eq!(world.serve_config(), json!({}));
     assert!(world.caddy_routes_are_empty());
+}
+
+fn funnel_remains_visible_when_tailscale_is_hidden() {
+    let world = World::new("funnel-hidden");
+    let config_path = world.config_home.join("nook/config.toml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    let updated = config.replace(
+        "show = [\"local\", \"lan\", \"public\", \"tailscale\"]",
+        "show = [\"local\"]",
+    );
+    assert_ne!(updated, config);
+    fs::write(&config_path, updated).unwrap();
+    let marker = world.root.join("child.json");
+    let output = world
+        .nook_command(&["run", "--funnel", "--name", "public", "--"])
+        .args(world.child_arguments(&marker, 0, None))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let stderr = stderr(&output);
+    assert!(stderr.contains("  local      https://public.localhost\n"));
+    assert!(stderr.contains(
+        "  tailscale  public Funnel active; URL hidden by output.show (--verbose to display)\n"
+    ));
+    assert!(!stderr.contains(DNS_NAME));
+    assert_eq!(stderr.matches("public Funnel active").count(), 1);
 }
 
 fn funnel_alias_follows_a_restarted_run_on_the_same_port() {
@@ -541,7 +571,7 @@ fn project_configuration_opts_in_and_no_tailscale_opts_out() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", describe(&output));
-        let public = stderr(&output).contains("exposure=public");
+        let public = stderr(&output).contains(" (public Funnel)\n");
         assert_eq!(
             public,
             world.tailscale_calls()[previous_calls..]
@@ -1472,7 +1502,7 @@ impl World {
         fs::write(
             config_home.join("nook/config.toml"),
             format!(
-                "format_version = 1\ncaddy_admin = \"http://{}\"\n",
+                "format_version = 1\ncaddy_admin = \"http://{}\"\n\n[output]\nshow = [\"local\", \"lan\", \"public\", \"tailscale\"]\nlan_ips = \"auto\"\ncolor = \"never\"\n",
                 listener.local_addr().unwrap()
             ),
         )

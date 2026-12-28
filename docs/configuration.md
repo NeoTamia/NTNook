@@ -96,7 +96,10 @@ nook config init                                         # create with safe defa
 nook config init --caddy-socket /run/caddy/admin.socket  # Linux only
 nook config show                                         # effective values, defaults included
 nook config path                                         # raw path, e.g. bat "$(nook config path)"
+nook config migrate                                      # add newly introduced settings
 nook config set caddy-admin unix:///run/caddy/admin.socket
+nook config set output-lan-ips all
+nook config set output-show local,lan,public,tailscale
 ```
 
 `config init` refuses to overwrite an existing file without `--force`.
@@ -111,6 +114,11 @@ caddy_client_ip_ranges = ["127.0.0.0/8", "::1"]
 # Set only when server discovery is ambiguous.
 # https_server = "https"
 # http_server = "http"
+
+[output]
+show = ["local", "lan", "public", "tailscale"]
+lan_ips = "auto"
+color = "auto"
 ```
 
 | Key (`config set` name) | Meaning |
@@ -121,6 +129,19 @@ caddy_client_ip_ranges = ["127.0.0.0/8", "::1"]
 | `run_bind_address` (`run-bind-address`) | Interface used to reserve ports, probe readiness and inject `HOST`. Projects can override it. |
 | `caddy_loopback_host` (`caddy-loopback-host`) | Address Caddy uses to reach local upstreams. |
 | `caddy_client_ip_ranges` (`caddy-client-ip-ranges`) | `remote_ip` matcher added to every Nook route. Comma-separated with `config set`. |
+| `output.show` (`output-show`) | URL categories printed by single-app runs: `local`, `lan`, `public`, `tailscale`. Comma-separated with `config set`. Active public tunnel and Funnel exposures are always announced; excluding their category hides the URL behind an explicit `--verbose` message. |
+| `output.lan_ips` (`output-lan-ips`) | `auto` hides common virtual interfaces, `all` prints every address, `hidden` prints none. |
+| `output.color` (`output-color`) | `auto` uses color only on a terminal and honors `NO_COLOR`; `always` and `never` force the choice. |
+
+All available URL categories are shown by default. For single-app runs, `--verbose` shows every category
+and LAN address for one run, regardless of these settings. These are personal global preferences, not
+project settings.
+
+`config init` and `config set` write the current defaults automatically. Older files remain valid, but
+single-app `nook run` and `config show` warn when `[output]` settings are missing. Run `nook config migrate` to
+insert only the missing keys. Migration preserves comments, unrelated settings, line endings and file
+permissions, and is idempotent. If the global file is a symlink, migration refuses to replace it; add
+the missing `[output]` keys manually in the symlink target instead.
 
 The defaults keep native loopback behavior. Change `caddy_loopback_host` and
 `caddy_client_ip_ranges` only when Caddy runs elsewhere, for example
@@ -135,3 +156,4 @@ subcommand.
 | --- | --- |
 | `NOOK_DISABLE_UPDATE_CHECK=1` | Disable the update notice. |
 | `NOOK_TAILSCALE` | Path to the `tailscale` executable. |
+| `NO_COLOR` | Disable automatic colors in run announcements. |

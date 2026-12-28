@@ -414,8 +414,40 @@ pub(crate) fn wrapped(error: impl std::fmt::Display) -> RunError {
     failure(error.to_string())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TunnelFlavor {
+    CloudflareNamed,
+    CloudflareEphemeral,
+    Ngrok,
+}
+
+impl TunnelFlavor {
+    pub(crate) fn suffix(self) -> &'static str {
+        match self {
+            Self::CloudflareNamed => " (Cloudflare, stable named tunnel)",
+            Self::CloudflareEphemeral => " (Cloudflare, ephemeral, no SSE)",
+            Self::Ngrok => " (ngrok, direct upstream)",
+        }
+    }
+
+    pub(crate) fn legacy_line(self, hostname: &str, url: &str) -> String {
+        match self {
+            Self::CloudflareNamed => format!(
+                "nook: domain={hostname} tunnel_url={url} tunnel=connected (public, stable named tunnel)"
+            ),
+            Self::CloudflareEphemeral => format!(
+                "nook: domain={hostname} tunnel_url={url} tunnel=connected (public, ephemeral, no SSE)"
+            ),
+            Self::Ngrok => format!(
+                "nook: domain={hostname} tunnel_url={url} tunnel=connected provider=ngrok (public, direct upstream)"
+            ),
+        }
+    }
+}
+
 pub(crate) struct Tunnel {
     pub(crate) id: Uuid,
+    pub(crate) flavor: TunnelFlavor,
     pub(crate) store: Store,
     pub(crate) child: Option<ManagedChild>,
     pub(crate) agent: ureq::Agent,
@@ -475,6 +507,11 @@ impl Tunnel {
         let id = registration.id;
         let mut tunnel = Self {
             id,
+            flavor: if named.is_some() {
+                TunnelFlavor::CloudflareNamed
+            } else {
+                TunnelFlavor::CloudflareEphemeral
+            },
             store: store.clone(),
             child: None,
             agent: local_agent(),
@@ -587,16 +624,6 @@ impl Tunnel {
                         }
                         Ok(())
                     })?;
-                    eprintln!(
-                        "nook: domain={} tunnel_url={} tunnel=connected (public, {})",
-                        config.hostname,
-                        url,
-                        if named.is_some() {
-                            "stable named tunnel"
-                        } else {
-                            "ephemeral, no SSE"
-                        }
-                    );
                     return Ok(url);
                 }
                 if Instant::now() >= deadline {
@@ -967,6 +994,29 @@ fn endpoint_ready(agent: &ureq::Agent, entry: &Registration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_flavors_keep_public_context() {
+        assert_eq!(
+            TunnelFlavor::CloudflareNamed.suffix(),
+            " (Cloudflare, stable named tunnel)"
+        );
+        assert_eq!(
+            TunnelFlavor::CloudflareEphemeral.suffix(),
+            " (Cloudflare, ephemeral, no SSE)"
+        );
+        assert_eq!(TunnelFlavor::Ngrok.suffix(), " (ngrok, direct upstream)");
+        assert_eq!(
+            TunnelFlavor::Ngrok.legacy_line("web.localhost", "https://public.example"),
+            "nook: domain=web.localhost tunnel_url=https://public.example tunnel=connected provider=ngrok (public, direct upstream)"
+        );
+        assert!(
+            TunnelFlavor::CloudflareNamed
+                .legacy_line("web.localhost", "https://public.example")
+                .ends_with("(public, stable named tunnel)")
+        );
+    }
+
     #[test]
     fn named_tunnel_domains_are_lowercase_public_zones() {
         for domain in ["example.com", "dev.example.co.uk", "my-site.fr"] {

@@ -242,6 +242,7 @@ pub(crate) fn start(
     };
     let mut tunnel = Tunnel {
         id: registration.id,
+        flavor: tunnel::TunnelFlavor::Ngrok,
         store: store.clone(),
         child: None,
         agent: tunnel::local_agent(),
@@ -395,10 +396,6 @@ pub(crate) fn start(
                         }
                         Ok(())
                     })?;
-                    eprintln!(
-                        "nook: domain={} tunnel_url={} tunnel=connected provider=ngrok (public, direct upstream)",
-                        config.hostname, url
-                    );
                     return Ok(url);
                 }
                 if Instant::now() >= deadline {

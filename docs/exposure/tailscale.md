@@ -14,8 +14,14 @@ nook tailscale status
 ```
 
 ```text
-nook: domain=api.localhost url=https://api.localhost port=5173 tailscale_url=https://laptop.example.ts.net
+nook: api.localhost (port 5173)
+  local      https://api.localhost
+  tailscale  https://laptop.example.ts.net (tailnet only)
 ```
+
+A Funnel run labels the same line `(public Funnel)` so the internet exposure remains explicit. If
+`tailscale` is excluded from the global `output.show` categories, Nook still announces the active
+Funnel exposure but hides its URL behind an explicit `--verbose` message.
 
 ## Requirements
 

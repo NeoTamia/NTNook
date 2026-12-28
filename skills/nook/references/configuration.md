@@ -109,6 +109,12 @@ Nook does not update `.gitignore` for you.
 
 Inspect settings with `nook config show` and locate the global file with
 `nook config path`. Ordinary launches do not need `config init` or a CA export.
+Single-app URL categories, LAN address detail and color are personal preferences in the global
+`[output]` table. If Nook warns that these settings are missing, run `nook config migrate`; it inserts
+only the missing keys and preserves comments, unrelated settings and permissions. For a single-app
+launch, `nook run --verbose` shows every URL and interface address once without changing that
+configuration. Active public tunnel and Funnel exposures are always announced; excluding their
+category hides the URL behind an explicit `--verbose` message.
 
 | Setting | Linux | Windows |
 | --- | --- | --- |

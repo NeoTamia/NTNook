@@ -11,12 +11,19 @@ nook run --name legacy --no-tls -- ./server
 nook run                                              # name and command from nook.toml
 ```
 
-Arguments after `--` are passed through as-is, without a shell. Nook prints the selected domain, URL
-and application port on stderr, so the application's stdout stays clean:
+Arguments after `--` are passed through as-is, without a shell. Nook prints the selected domain, available
+URLs and application port on stderr, so the application's stdout stays clean:
 
 ```text
-nook: domain=api.localhost url=https://api.localhost port=5173
+nook: api.localhost (port 5173)
+  local      https://api.localhost
 ```
+
+LAN, public tunnel and Tailscale URLs appear on their own labelled lines when enabled. The global
+`[output]` configuration selects categories, LAN address detail and color; `--verbose` shows everything
+for one single-app run. Active public tunnel and Funnel exposures are always announced; excluding their
+category hides the URL behind an explicit `--verbose` message. See
+[configuration](configuration.md#global-configuration).
 
 The child keeps the terminal's stdin, stdout and stderr, and its exit code is preserved even when
 Caddy cleanup has to be retried later.
@@ -36,6 +43,7 @@ The name selects the domain; `.localhost` is appended automatically. It comes fr
 | `--run-bind-address <ip>` | Application bind address (IPv4 or IPv6), also injected as `HOST`. |
 | `--no-tls` | Use the HTTP frontend on `:80` instead of HTTPS. |
 | `--force` | Take over a hostname already owned by Nook without stopping the old process. |
+| `--verbose` | For single-app runs, show every URL category and LAN interface address. |
 | `--config <path>` | Use this project file instead of `nook.toml`. |
 | `--local` | With `--config`, also apply the `nook.local.toml` next to it. |
 | `--readiness-warn-after <s>` | Delay before warning that the application is not ready. |

@@ -469,7 +469,7 @@ https://localhost:443 {{
             .read_to_string(&mut output)
             .unwrap();
         assert!(
-            output.contains(&format!("lan_url=http://{lan_host}\n")),
+            output.contains(&format!("  lan        http://{lan_host}\n")),
             "{output}"
         );
         assert!(!fetch_config(&harness).contains(&lan_host));
