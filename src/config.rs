@@ -52,7 +52,7 @@ pub(crate) enum Error {
     },
     EditParse {
         path: PathBuf,
-        source: toml_edit::TomlError,
+        source: Box<toml_edit::TomlError>,
     },
     UnsupportedVersion {
         path: PathBuf,
@@ -144,7 +144,7 @@ impl std::error::Error for Error {
         match self {
             Self::Read { source, .. } | Self::Write { source, .. } => Some(source),
             Self::Parse { source, .. } => Some(source),
-            Self::EditParse { source, .. } => Some(source),
+            Self::EditParse { source, .. } => Some(source.as_ref()),
             Self::Serialize(error) => Some(error),
             _ => None,
         }
@@ -347,7 +347,7 @@ fn migrate_output_contents(path: &Path, contents: &str) -> Result<(String, bool)
         .parse::<toml_edit::DocumentMut>()
         .map_err(|source| Error::EditParse {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
     let defaults = OutputSettings::default();
     let mut changed = false;
