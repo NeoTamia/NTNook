@@ -1427,8 +1427,9 @@ fn spawn_child_options(
             .env_remove("NGROK_AUTHTOKEN")
             .env_remove("NGROK_API_KEY");
     }
-    // Session members keep the runner's inherited streams, but must never
-    // take its foreground or propagate a background stdin stop to its group.
+    // Session members keep the runner's inherited stdout/stderr, but get null
+    // stdin: they run in a background process group and would be suspended by
+    // SIGTTIN on a terminal read. They also never take the foreground.
     // The root runner carries SESSION_VARIABLE; only members carry PROCESS_VARIABLE.
     let terminal_job_control = !auxiliary
         && prefix.is_none()
@@ -1441,8 +1442,6 @@ fn spawn_child_options(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
     } else {
-        // Workspace session members run in a background process group; inheriting
-        // stdin would suspend them with SIGTTIN when the child reads from it.
         let stdin = if terminal_job_control {
             Stdio::inherit()
         } else {
