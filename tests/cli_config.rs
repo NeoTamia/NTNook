@@ -190,6 +190,41 @@ fn config_migrate_adds_missing_output_settings_and_preserves_existing_values() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+#[test]
+#[cfg(unix)]
+fn config_init_respects_the_process_umask() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = std::env::temp_dir().join(format!("nook-cli-config-{}", Uuid::new_v4()));
+    for (umask, expected) in [("077", 0o600), ("022", 0o644)] {
+        let config_home = directory.join(format!("config-{umask}"));
+        let state_home = directory.join(format!("state-{umask}"));
+        let script = format!("umask {umask}; exec \"$0\" \"$@\"");
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .arg(env!("CARGO_BIN_EXE_nook"))
+            .args(["config", "init"])
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", &state_home)
+            .env("NOOK_DISABLE_UPDATE_CHECK", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mode = fs::metadata(config_home.join("nook/config.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, expected, "umask {umask}");
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn nook(config_home: &std::path::Path, state_home: &std::path::Path, arguments: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nook"))
         .env("XDG_CONFIG_HOME", config_home)

@@ -1571,9 +1571,7 @@ fn config_command(
             }
         }
         ConfigCommand::Set(arguments) => {
-            let mut config = crate::config::load_global()?;
-            set_config_value(&mut config, arguments)?;
-            let path = crate::config::write_global(&config, true)?;
+            let path = crate::config::update_global(|config| set_config_value(config, arguments))?;
             writeln!(output, "updated {}", path.display())?;
         }
     }
@@ -1825,7 +1823,7 @@ fn write_lan_addresses(
         return Ok(());
     }
     let mut visible = Vec::new();
-    let mut hidden = 0;
+    let mut hidden = Vec::new();
     let filter_virtual = mode == crate::config::LanIpMode::Auto && bind_address.is_unspecified();
     for (name, address) in addresses {
         let address = *address;
@@ -1840,9 +1838,15 @@ fn write_lan_addresses(
         {
             visible.push(address);
         } else {
-            hidden += 1;
+            hidden.push(address);
         }
     }
+    visible.sort_unstable();
+    visible.dedup();
+    hidden.sort_unstable();
+    hidden.dedup();
+    hidden.retain(|address| visible.binary_search(address).is_err());
+    let hidden = hidden.len();
     for (index, address) in visible.iter().enumerate() {
         write_output_url(
             errors,
@@ -3404,6 +3408,26 @@ mod tests {
         );
         assert!(bound_virtual.contains("http://100.83.185.25:5173"));
         assert!(!bound_virtual.contains("hidden"));
+    }
+
+    #[test]
+    fn lan_address_output_filters_before_deduplicating_shared_addresses() {
+        let address = "192.168.1.20".parse().unwrap();
+        let addresses = vec![("docker0".into(), address), ("eth0".into(), address)];
+        let mut output = Vec::new();
+        write_lan_addresses(
+            &mut output,
+            &addresses,
+            "0.0.0.0".parse().unwrap(),
+            5173,
+            crate::config::LanIpMode::Auto,
+            false,
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("http://192.168.1.20:5173").count(), 1);
+        assert!(!output.contains("hidden"));
+        assert!(!output.contains("more interface"));
     }
 
     #[test]

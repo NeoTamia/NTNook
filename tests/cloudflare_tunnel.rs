@@ -539,7 +539,7 @@ fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
                 .contains("internet tunnel active; URL hidden by output.show")
         });
         let log = fs::read_to_string(root.join("nook.log")).unwrap();
-        assert!(!log.contains("  public     https://web-feature.example.test"));
+        assert!(!log.contains("https://web-feature.example.test"));
         let registry = state(root);
         let id = registry["tunnels"]
             .as_object()

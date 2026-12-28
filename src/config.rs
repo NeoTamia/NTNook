@@ -328,14 +328,36 @@ pub(crate) struct ResolvedRunConfig {
 
 pub(crate) fn load_global() -> Result<GlobalConfig, Error> {
     let path = global_config_path_with(|key| env::var_os(key))?;
-    let Some(contents) = read_optional(&path)? else {
+    load_global_at(&path)
+}
+
+fn load_global_at(path: &Path) -> Result<GlobalConfig, Error> {
+    let Some(contents) = read_optional(path)? else {
         return Ok(GlobalConfig::default());
     };
-    let mut config: GlobalConfig = parse(&path, &contents)?;
-    config.output_needs_migration = output_migration_needed(&path, &contents)?;
-    validate_version(&path, config.format_version)?;
+    let mut config: GlobalConfig = parse(path, &contents)?;
+    config.output_needs_migration = output_migration_needed(path, &contents)?;
+    validate_version(path, config.format_version)?;
     validate_global(&config)?;
     Ok(config)
+}
+
+pub(crate) fn update_global(
+    update: impl FnOnce(&mut GlobalConfig) -> crate::Result<()>,
+) -> crate::Result<PathBuf> {
+    let path = global_config_path()?;
+    update_global_at(&path, update)
+}
+
+fn update_global_at(
+    path: &Path,
+    update: impl FnOnce(&mut GlobalConfig) -> crate::Result<()>,
+) -> crate::Result<PathBuf> {
+    let _guard = lock_global_at(path)?;
+    let mut config = load_global_at(path)?;
+    update(&mut config)?;
+    write_global_at_unlocked(path, &config, true)?;
+    Ok(path.to_path_buf())
 }
 
 fn output_migration_needed(path: &Path, contents: &str) -> Result<bool, Error> {
@@ -403,28 +425,110 @@ fn migrate_output_contents(path: &Path, contents: &str) -> Result<(String, bool)
         changed = true;
     }
     let migrated = document.to_string();
-    let migrated = if contents.contains("\r\n") {
-        migrated.replace("\r\n", "\n").replace('\n', "\r\n")
-    } else {
-        migrated
-    };
+    let migrated = preserve_existing_line_endings(contents, &migrated);
     Ok((migrated, changed))
+}
+
+fn preserve_existing_line_endings(contents: &str, migrated: &str) -> String {
+    fn content(line: &str) -> &str {
+        line.strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line)
+    }
+
+    fn line_ending(line: &str) -> &str {
+        if line.ends_with("\r\n") {
+            "\r\n"
+        } else if line.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        }
+    }
+
+    let original_lines: Vec<_> = contents.split_inclusive('\n').collect();
+    let migrated_lines: Vec<_> = migrated.split_inclusive('\n').collect();
+    let mut prefix = 0;
+    while prefix < original_lines.len()
+        && prefix < migrated_lines.len()
+        && content(original_lines[prefix]) == content(migrated_lines[prefix])
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    let max_suffix = (original_lines.len() - prefix).min(migrated_lines.len() - prefix);
+    while suffix < max_suffix
+        && content(original_lines[original_lines.len() - 1 - suffix])
+            == content(migrated_lines[migrated_lines.len() - 1 - suffix])
+    {
+        suffix += 1;
+    }
+
+    let ending = if contents.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut result = String::with_capacity(migrated.len());
+    for (index, line) in original_lines[..prefix].iter().enumerate() {
+        result.push_str(line);
+        if line_ending(line).is_empty() && !line_ending(migrated_lines[index]).is_empty() {
+            result.push_str(ending);
+        }
+    }
+    let original_middle = &original_lines[prefix..original_lines.len() - suffix];
+    let migrated_middle = &migrated_lines[prefix..migrated_lines.len() - suffix];
+    if original_middle.len() == 1 && migrated_middle.len() == 1 {
+        let original_ending = line_ending(original_middle[0]);
+        let line = migrated_middle[0];
+        result.push_str(content(line));
+        if !line_ending(line).is_empty() {
+            result.push_str(if original_ending.is_empty() {
+                ending
+            } else {
+                original_ending
+            });
+        }
+    } else {
+        for line in migrated_middle {
+            result.push_str(content(line));
+            if !line_ending(line).is_empty() {
+                result.push_str(ending);
+            }
+        }
+    }
+    result.push_str(&original_lines[original_lines.len() - suffix..].concat());
+    result
 }
 
 pub(crate) fn migrate_global() -> Result<(PathBuf, bool), Error> {
     let path = global_config_path()?;
-    let Some(contents) = read_optional(&path)? else {
-        write_global_at(&path, &GlobalConfig::default(), false)?;
-        return Ok((path, true));
-    };
-    let (migrated, changed) = migrate_output_contents(&path, &contents)?;
-    if changed {
-        let config: GlobalConfig = parse(&path, &migrated)?;
-        validate_version(&path, config.format_version)?;
-        validate_global(&config)?;
-        write_contents_at(&path, &migrated, true)?;
+    migrate_global_at(&path)
+}
+
+fn migrate_global_at(path: &Path) -> Result<(PathBuf, bool), Error> {
+    if let Some(contents) = read_optional(path)?
+        && !migrate_output_contents(path, &contents)?.1
+    {
+        return Ok((path.to_path_buf(), false));
     }
-    Ok((path, changed))
+    let _guard = lock_global_at(path)?;
+    migrate_global_locked(path)
+}
+
+fn migrate_global_locked(path: &Path) -> Result<(PathBuf, bool), Error> {
+    let Some(contents) = read_optional(path)? else {
+        write_global_at_unlocked(path, &GlobalConfig::default(), false)?;
+        return Ok((path.to_path_buf(), true));
+    };
+    let (migrated, changed) = migrate_output_contents(path, &contents)?;
+    if changed {
+        let config: GlobalConfig = parse(path, &migrated)?;
+        validate_version(path, config.format_version)?;
+        validate_global(&config)?;
+        write_contents_at(path, &migrated, true)?;
+    }
+    Ok((path.to_path_buf(), changed))
 }
 
 pub(crate) fn global_config_path() -> Result<PathBuf, Error> {
@@ -443,8 +547,43 @@ pub(crate) fn write_global(config: &GlobalConfig, force: bool) -> Result<PathBuf
 }
 
 fn write_global_at(path: &Path, config: &GlobalConfig, force: bool) -> Result<(), Error> {
+    let _guard = lock_global_at(path)?;
+    write_global_at_unlocked(path, config, force)
+}
+
+fn write_global_at_unlocked(path: &Path, config: &GlobalConfig, force: bool) -> Result<(), Error> {
     let contents = format_global(config)?;
     write_contents_at(path, &contents, force)
+}
+
+fn lock_global_at(path: &Path) -> Result<fs::File, Error> {
+    let parent = path.parent().ok_or_else(|| Error::Write {
+        path: path.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "configuration path has no parent",
+        ),
+    })?;
+    fs::create_dir_all(parent).map_err(|source| Error::Write {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    let lock_path = path.with_extension("lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|source| Error::Write {
+            path: lock_path.clone(),
+            source,
+        })?;
+    file.lock().map_err(|source| Error::Write {
+        path: lock_path,
+        source,
+    })?;
+    Ok(file)
 }
 
 fn write_contents_at(path: &Path, contents: &str, force: bool) -> Result<(), Error> {
@@ -487,12 +626,24 @@ fn write_contents_at(path: &Path, contents: &str, force: bool) -> Result<(), Err
 
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
+        // Let the umask filter the final mode, but keep the file private while writing.
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(if existing_permissions.is_some() {
+                0o600
+            } else {
+                0o644
+            });
         }
         let mut file = options.open(&temporary)?;
+        #[cfg(unix)]
+        let created_permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions = file.metadata()?.permissions();
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            permissions
+        };
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -500,10 +651,7 @@ fn write_contents_at(path: &Path, contents: &str, force: bool) -> Result<(), Err
             fs::set_permissions(&temporary, permissions)?;
         } else {
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&temporary, fs::Permissions::from_mode(0o644))?;
-            }
+            fs::set_permissions(&temporary, created_permissions)?;
         }
         if force {
             crate::platform::replace_file(&temporary, path)?;
@@ -1135,9 +1283,10 @@ fn validate_version(path: &Path, version: u32) -> Result<(), Error> {
 mod tests {
     use super::{
         ColorMode, Error, GlobalConfig, LanIpMode, OutputSettings, OutputUrl, ProjectConfig,
-        default_run_bind_address, format_global, global_config_path_with, merge_run,
-        migrate_output_contents, normalize_hostname, output_migration_needed, resolve_hostname,
-        validate_global, write_global_at,
+        default_run_bind_address, format_global, global_config_path_with, load_global_at,
+        merge_run, migrate_global_at, migrate_output_contents, normalize_hostname,
+        output_migration_needed, preserve_existing_line_endings, resolve_hostname,
+        update_global_at, validate_global, write_global_at,
     };
     use crate::cli::{Cli, Command};
     use crate::framework::{Framework, FrameworkChoice};
@@ -1145,7 +1294,7 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     #[test]
     #[cfg(unix)]
@@ -1218,6 +1367,19 @@ mod tests {
         assert!(crlf.contains("# keep CRLF\r\n"));
         assert!(!crlf.replace("\r\n", "").contains('\n'));
 
+        let mixed = "format_version = 1\r\n# keep LF\n# keep CRLF\r\n";
+        let (mixed_migrated, changed) = migrate_output_contents(path, mixed).unwrap();
+        assert!(changed);
+        assert!(mixed_migrated.starts_with("format_version = 1\r\n"));
+        assert!(mixed_migrated.ends_with("# keep LF\n# keep CRLF\r\n"));
+        assert_eq!(
+            preserve_existing_line_endings(
+                "first\r\nsecond\nthird\r\n",
+                "first\r\nsecond\ninserted\nthird\r\n",
+            ),
+            "first\r\nsecond\ninserted\r\nthird\r\n"
+        );
+
         let mut config = GlobalConfig::default();
         config.output.show.clear();
         assert!(matches!(
@@ -1227,6 +1389,74 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn output_migration_handles_eof_without_a_trailing_newline() {
+        let path = Path::new("config.toml");
+        for input in [
+            "format_version = 1\n[output]\nshow = [\"local\"]",
+            "format_version = 1\n[output]\nshow = [\"local\"] # keep",
+            "format_version = 1\r\n[output]\r\nshow = [\"local\"]",
+            "format_version = 1\r\n[output]\r\nshow = [\"local\"] # keep",
+            "format_version = 1\n[output]\nshow = [\"local\"]\n\n[other]\nvalue = true",
+            "format_version = 1\r\n[output]\r\nshow = [\"local\"]\r\n\r\n[other]\r\nvalue = true",
+        ] {
+            let (migrated, changed) = migrate_output_contents(path, input).unwrap();
+            assert!(changed, "{input:?}");
+            assert!(migrated.contains("lan_ips = \"auto\""), "{migrated:?}");
+            if input.ends_with("# keep") {
+                let ending = if input.contains("\r\n") { "\r\n" } else { "\n" };
+                assert!(
+                    migrated.contains(&format!("# keep{ending}")),
+                    "{migrated:?}"
+                );
+            }
+            let (_, changed_again) = migrate_output_contents(path, &migrated)
+                .unwrap_or_else(|error| panic!("{input:?} produced {migrated:?}: {error}"));
+            assert!(!changed_again, "{input:?} produced {migrated:?}");
+            if input.contains("\r\n") {
+                assert!(!migrated.replace("\r\n", "").contains('\n'), "{migrated:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn output_migration_preserves_mixed_endings_around_edits() {
+        let path = Path::new("config.toml");
+        let inline = "format_version = 1\r\noutput = { show = [\"local\"] }\n# tail\r\n";
+        let (migrated, changed) = migrate_output_contents(path, inline).unwrap();
+        assert!(changed);
+        assert!(migrated.starts_with("format_version = 1\r\n"));
+        let tail = migrated.find("# tail").unwrap();
+        assert!(migrated[..tail].ends_with("}\n"), "{migrated:?}");
+        assert!(migrated.ends_with("# tail\r\n"));
+
+        let table = "[output]\r\nshow = [\"local\"]\n# tail\r\n";
+        let (migrated, changed) = migrate_output_contents(path, table).unwrap();
+        assert!(changed);
+        assert!(migrated.starts_with("[output]\r\nshow = [\"local\"]\n"));
+        assert!(migrated.ends_with("# tail\r\n"));
+    }
+
+    #[test]
+    fn up_to_date_migration_does_not_acquire_the_write_lock() {
+        let directory = temporary_directory();
+        let path = directory.join("config.toml");
+        fs::write(&path, format_global(&GlobalConfig::default()).unwrap()).unwrap();
+        fs::create_dir(path.with_extension("lock")).unwrap();
+
+        let (migrated_path, changed) = migrate_global_at(&path).unwrap();
+        assert_eq!(migrated_path, path);
+        assert!(!changed);
+
+        fs::write(
+            &path,
+            "format_version = 1\ncaddy_admin = \"http://127.0.0.1:2019\"\n",
+        )
+        .unwrap();
+        assert!(migrate_global_at(&path).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1248,6 +1478,57 @@ mod tests {
             fs::read_to_string(&path)
                 .unwrap()
                 .contains("http://127.0.0.1:2020")
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn global_updates_serialize_read_modify_write_cycles() {
+        let directory = temporary_directory();
+        let path = directory.join("config.toml");
+        write_global_at(&path, &GlobalConfig::default(), false).unwrap();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_path = path.clone();
+        let first = std::thread::spawn(move || {
+            update_global_at(&first_path, |config| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                config.set_caddy_admin("http://127.0.0.1:2020".into());
+                Ok(())
+            })
+            .unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (second_tx, second_rx) = std::sync::mpsc::channel();
+        let second_path = path.clone();
+        let second = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            update_global_at(&second_path, |config| {
+                second_tx.send(()).unwrap();
+                config.set_run_bind_address("127.0.0.2".parse().unwrap());
+                Ok(())
+            })
+            .unwrap();
+        });
+        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second_started_early = second_rx.recv_timeout(Duration::from_millis(200)).is_ok();
+        release_tx.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert!(
+            !second_started_early,
+            "second update entered during the first"
+        );
+
+        let config = load_global_at(&path).unwrap();
+        assert_eq!(config.caddy_admin, "http://127.0.0.1:2020");
+        assert_eq!(
+            config.run_bind_address,
+            "127.0.0.2".parse::<std::net::IpAddr>().unwrap()
         );
         fs::remove_dir_all(directory).unwrap();
     }

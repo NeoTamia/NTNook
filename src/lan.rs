@@ -72,15 +72,16 @@ pub(crate) fn interface_addresses() -> io::Result<Vec<(String, Ipv4Addr)>> {
         })
         .collect();
     addresses.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
-    addresses.dedup_by(|left, right| left.1 == right.1);
     Ok(addresses)
 }
 
 pub(crate) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
-    Ok(interface_addresses()?
+    let mut addresses: Vec<_> = interface_addresses()?
         .into_iter()
         .map(|(_, address)| address)
-        .collect())
+        .collect();
+    addresses.dedup();
+    Ok(addresses)
 }
 
 pub(crate) fn is_virtual_interface(name: &str, address: Ipv4Addr) -> bool {
