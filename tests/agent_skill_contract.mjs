@@ -227,7 +227,7 @@ https://foreign.localhost {
     } finally {
       standalone.stderr.resume();
     }
-    await until(() => /domain=web\.localhost url=https:\/\/web\.localhost port=\d+/.test(standalone.log),
+    await until(() => /nook: web\.localhost \(port \d+\)[\s\S]*local\s+https:\/\/web\.localhost/.test(standalone.log),
       'documented standalone announcement', diagnostics);
     assert.equal(command(['stop', 'web.localhost']).status, 0);
     await until(() => standalone.exitCode !== null || standalone.signalCode !== null, 'standalone stopped');

@@ -577,6 +577,10 @@ impl PreparedWorkspace {
                     store,
                     routes,
                 )?;
+                eprintln!(
+                    "{}",
+                    tunnel.flavor.legacy_line(&app.app.config.hostname, &url)
+                );
                 run.tunnel = Some(tunnel);
                 run.exposed
                     .push((crate::tunnel::URL_VARIABLE.into(), url.clone().into()));

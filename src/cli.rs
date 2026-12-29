@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -208,6 +208,8 @@ pub(crate) enum ConfigCommand {
     Show,
     /// Print the path to the global configuration file.
     Path,
+    /// Add newly introduced global settings without changing existing values.
+    Migrate,
     /// Set one global configuration value.
     Set(ConfigSetArgs),
 }
@@ -237,6 +239,9 @@ pub(crate) enum ConfigKey {
     RunBindAddress,
     CaddyLoopbackHost,
     CaddyClientIpRanges,
+    OutputShow,
+    OutputLanIps,
+    OutputColor,
 }
 
 #[derive(Debug, Args)]
@@ -327,6 +332,9 @@ pub(crate) struct RunArgs {
     /// Replace an existing Nook-owned route.
     #[arg(long)]
     pub(crate) force: bool,
+    /// For single-app runs, show every URL category and LAN interface address.
+    #[arg(long)]
+    pub(crate) verbose: bool,
     /// Explicit project configuration file.
     #[arg(long, value_name = "PATH")]
     pub(crate) config: Option<PathBuf>,
@@ -474,7 +482,8 @@ pub(crate) fn run() -> crate::Result<i32> {
     };
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();
-    execute(cli, &mut stdout, &mut stderr)
+    let terminal_color = stderr.is_terminal();
+    execute(cli, &mut stdout, &mut stderr, terminal_color)
 }
 
 fn completion_query(arguments: &[OsString]) -> crate::Result<i32> {
@@ -488,7 +497,12 @@ fn completion_query(arguments: &[OsString]) -> crate::Result<i32> {
     Ok(0)
 }
 
-fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate::Result<i32> {
+fn execute(
+    cli: Cli,
+    output: &mut impl Write,
+    errors: &mut impl Write,
+    terminal_color: bool,
+) -> crate::Result<i32> {
     let Cli {
         caddy_socket,
         command,
@@ -549,7 +563,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
                 )
                 .into());
             }
-            return config_command(arguments, output).map(|()| 0);
+            return config_command(arguments, output, errors).map(|()| 0);
         }
         command => command,
     };
@@ -557,6 +571,11 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
     if let Some(socket) = caddy_socket {
         global.caddy_admin = format!("unix/{socket}");
     }
+    let color = color_enabled(
+        global.output.color,
+        terminal_color,
+        std::env::var_os("NO_COLOR").is_some(),
+    );
     if let Command::Compose(arguments) = command {
         return crate::compose::execute(arguments, &global, output, errors);
     }
@@ -579,7 +598,7 @@ fn execute(cli: Cli, output: &mut impl Write, errors: &mut impl Write) -> crate:
         Command::List(_) => list_command(output).map(|()| 0),
         Command::Status(_) => status_command(&global, output, errors).map(|()| 0),
         Command::Prune => prune_command(&global, output, errors).map(|()| 0),
-        Command::Run(arguments) => run_command(arguments, &global, errors),
+        Command::Run(arguments) => run_command(arguments, &global, errors, color),
         Command::Stop(arguments) => stop_command(arguments, output).map(|()| 0),
         Command::Tunnel(arguments) => tunnel_command(arguments, &global, output),
         Command::Tailscale(TailscaleArgs {
@@ -1521,7 +1540,11 @@ const POWERSHELL_DYNAMIC_COMPLETION: &str = r#"
     }
 "#;
 
-fn config_command(arguments: ConfigArgs, output: &mut impl Write) -> crate::Result<()> {
+fn config_command(
+    arguments: ConfigArgs,
+    output: &mut impl Write,
+    errors: &mut impl Write,
+) -> crate::Result<()> {
     match arguments.command {
         ConfigCommand::Init(arguments) => {
             let mut config = crate::config::GlobalConfig::default();
@@ -1533,17 +1556,37 @@ fn config_command(arguments: ConfigArgs, output: &mut impl Write) -> crate::Resu
         }
         ConfigCommand::Show => {
             let config = crate::config::load_global()?;
+            warn_output_migration(&config, errors)?;
             write!(output, "{}", crate::config::format_global(&config)?)?;
         }
         ConfigCommand::Path => {
             writeln!(output, "{}", crate::config::global_config_path()?.display())?;
         }
+        ConfigCommand::Migrate => {
+            let (path, changed) = crate::config::migrate_global()?;
+            if changed {
+                writeln!(output, "migrated {}", path.display())?;
+            } else {
+                writeln!(output, "already up to date {}", path.display())?;
+            }
+        }
         ConfigCommand::Set(arguments) => {
-            let mut config = crate::config::load_global()?;
-            set_config_value(&mut config, arguments)?;
-            let path = crate::config::write_global(&config, true)?;
+            let path = crate::config::update_global(|config| set_config_value(config, arguments))?;
             writeln!(output, "updated {}", path.display())?;
         }
+    }
+    Ok(())
+}
+
+fn warn_output_migration(
+    config: &crate::config::GlobalConfig,
+    errors: &mut impl Write,
+) -> io::Result<()> {
+    if config.output_needs_migration {
+        writeln!(
+            errors,
+            "warning: global configuration is missing [output] settings; run `nook config migrate` to add them, or edit the file manually if it is a symlink"
+        )?;
     }
     Ok(())
 }
@@ -1572,6 +1615,25 @@ fn set_config_value(
                 .map(str::to_owned)
                 .collect(),
         ),
+        ConfigKey::OutputShow => {
+            config.output.show = value
+                .split(',')
+                .map(str::trim)
+                .filter(|category| !category.is_empty())
+                .map(|category| {
+                    crate::config::OutputUrl::from_str(category, true)
+                        .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))
+                })
+                .collect::<io::Result<BTreeSet<_>>>()?;
+        }
+        ConfigKey::OutputLanIps => {
+            config.output.lan_ips = crate::config::LanIpMode::from_str(&value, true)
+                .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+        }
+        ConfigKey::OutputColor => {
+            config.output.color = crate::config::ColorMode::from_str(&value, true)
+                .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+        }
     }
     crate::config::format_global(config)?;
     Ok(())
@@ -1664,10 +1726,160 @@ fn write_certificate(path: &Path, contents: &[u8], force: bool) -> io::Result<()
     result
 }
 
+fn shows_output(
+    settings: &crate::config::OutputSettings,
+    verbose: bool,
+    category: crate::config::OutputUrl,
+) -> bool {
+    verbose || settings.show.contains(&category)
+}
+
+fn lan_ip_mode(
+    settings: &crate::config::OutputSettings,
+    verbose: bool,
+) -> crate::config::LanIpMode {
+    if verbose {
+        crate::config::LanIpMode::All
+    } else {
+        settings.lan_ips
+    }
+}
+
+fn color_enabled(mode: crate::config::ColorMode, terminal: bool, no_color: bool) -> bool {
+    match mode {
+        crate::config::ColorMode::Always => true,
+        crate::config::ColorMode::Never => false,
+        crate::config::ColorMode::Auto => terminal && !no_color,
+    }
+}
+
+fn write_run_header(
+    errors: &mut impl Write,
+    hostname: &str,
+    port: u16,
+    color: bool,
+) -> io::Result<()> {
+    if color {
+        writeln!(
+            errors,
+            "\x1b[1mnook:\x1b[0m \x1b[1m{hostname}\x1b[0m (port {port})"
+        )
+    } else {
+        writeln!(errors, "nook: {hostname} (port {port})")
+    }
+}
+
+fn write_output_url(
+    errors: &mut impl Write,
+    label: &str,
+    url: &str,
+    color: bool,
+) -> io::Result<()> {
+    if color {
+        writeln!(errors, "  \x1b[36m{label:10}\x1b[0m {url}")
+    } else {
+        writeln!(errors, "  {label:10} {url}")
+    }
+}
+
+fn write_lan_output(
+    errors: &mut impl Write,
+    hostname: &str,
+    port: u16,
+    bind_address: IpAddr,
+    mode: crate::config::LanIpMode,
+    color: bool,
+) -> io::Result<()> {
+    write_output_url(
+        errors,
+        "lan",
+        &format!("http://{}", crate::lan::hostname(hostname)),
+        color,
+    )?;
+    if let Some(alternate) = crate::lan::alternate_hostname(hostname) {
+        write_output_url(errors, "lan alt", &format!("http://{alternate}"), color)?;
+    }
+    match crate::lan::interface_addresses() {
+        Ok(addresses) if !addresses.is_empty() => {
+            write_lan_addresses(errors, &addresses, bind_address, port, mode, color)
+        }
+        Ok(_) => writeln!(
+            errors,
+            "warning: no LAN IPv4 address found; connect to a network to use --lan"
+        ),
+        Err(error) => writeln!(errors, "warning: cannot list LAN addresses: {error}"),
+    }
+}
+
+fn write_lan_addresses(
+    errors: &mut impl Write,
+    addresses: &[(String, std::net::Ipv4Addr)],
+    bind_address: IpAddr,
+    port: u16,
+    mode: crate::config::LanIpMode,
+    color: bool,
+) -> io::Result<()> {
+    if mode == crate::config::LanIpMode::Hidden {
+        return Ok(());
+    }
+    let mut visible = Vec::new();
+    let mut hidden = Vec::new();
+    let filter_virtual = mode == crate::config::LanIpMode::Auto && bind_address.is_unspecified();
+    for (name, address) in addresses {
+        let address = *address;
+        if bind_address != std::net::IpAddr::V4(address)
+            && bind_address != std::net::Ipv4Addr::UNSPECIFIED
+        {
+            continue;
+        }
+        if mode == crate::config::LanIpMode::All
+            || !filter_virtual
+            || !crate::lan::is_virtual_interface(name, address)
+        {
+            visible.push(address);
+        } else {
+            hidden.push(address);
+        }
+    }
+    visible.sort_unstable();
+    visible.dedup();
+    hidden.sort_unstable();
+    hidden.dedup();
+    hidden.retain(|address| visible.binary_search(address).is_err());
+    let hidden = hidden.len();
+    for (index, address) in visible.iter().enumerate() {
+        write_output_url(
+            errors,
+            if index == 0 { "lan ips" } else { "" },
+            &format!("http://{address}:{port}"),
+            color,
+        )?;
+    }
+    if hidden > 0 {
+        let noun = if hidden == 1 {
+            "interface"
+        } else {
+            "interfaces"
+        };
+        write_output_url(
+            errors,
+            if visible.is_empty() { "lan ips" } else { "" },
+            &if visible.is_empty() {
+                format!("{hidden} {noun} hidden (--verbose)")
+            } else {
+                format!("+{hidden} more {noun} (--verbose)")
+            },
+            color,
+        )?;
+    }
+    Ok(())
+}
+
 fn run_command(
     mut arguments: RunArgs,
     global: &crate::config::GlobalConfig,
     errors: &mut impl Write,
+    color: bool,
 ) -> crate::Result<i32> {
     let current_directory = std::env::current_dir()?;
     let runner_command = if arguments.runner {
@@ -1709,6 +1921,7 @@ fn run_command(
         )
         .into());
     }
+    warn_output_migration(global, errors)?;
     let config =
         crate::config::resolve_run(&arguments, &current_directory, global.run_bind_address)?;
     if config.tunnel {
@@ -1752,49 +1965,83 @@ fn run_command(
             };
             let registration = exposure.and_then(|exposure| exposure.registration);
             let scheme = if config.tls { "https" } else { "http" };
-            if config.funnel {
-                writeln!(
+            write_run_header(errors, &running.hostname, running.port, color)?;
+            if shows_output(
+                &global.output,
+                arguments.verbose,
+                crate::config::OutputUrl::Local,
+            ) {
+                write_output_url(
                     errors,
-                    "nook: exposure=public (Tailscale Funnel; accessible from the internet)"
+                    "local",
+                    &format!("{scheme}://{}", running.hostname),
+                    color,
                 )?;
             }
-            let tailscale_url = registration
-                .as_ref()
-                .map(|registration| format!(" tailscale_url={}", registration.url))
-                .unwrap_or_default();
-            writeln!(
-                errors,
-                "nook: domain={} url={scheme}://{} port={}{tailscale_url}",
-                running.hostname, running.hostname, running.port
-            )?;
-            if config.lan {
-                writeln!(
+            if config.lan
+                && shows_output(
+                    &global.output,
+                    arguments.verbose,
+                    crate::config::OutputUrl::Lan,
+                )
+            {
+                write_lan_output(
                     errors,
-                    "nook: lan_url=http://{}",
-                    crate::lan::hostname(&running.hostname)
+                    &running.hostname,
+                    running.port,
+                    config.bind_address,
+                    lan_ip_mode(&global.output, arguments.verbose),
+                    color,
                 )?;
-                if let Some(alternate) = crate::lan::alternate_hostname(&running.hostname) {
-                    writeln!(errors, "nook: lan_alt_url=http://{alternate}")?;
-                }
-                match crate::lan::addresses() {
-                    Ok(addresses) if !addresses.is_empty() => {
-                        for address in addresses {
-                            if config.bind_address == std::net::IpAddr::V4(address)
-                                || config.bind_address == std::net::Ipv4Addr::UNSPECIFIED
-                            {
-                                writeln!(
-                                    errors,
-                                    "nook: lan_ip_url=http://{address}:{}",
-                                    running.port
-                                )?;
-                            }
-                        }
-                    }
-                    Ok(_) => writeln!(
+            }
+            if let (Some(url), Some(flavor)) =
+                (running.tunnel_url.as_deref(), running.tunnel_flavor)
+            {
+                if shows_output(
+                    &global.output,
+                    arguments.verbose,
+                    crate::config::OutputUrl::Public,
+                ) {
+                    write_output_url(
                         errors,
-                        "warning: no LAN IPv4 address found; connect to a network to use --lan"
-                    )?,
-                    Err(error) => writeln!(errors, "warning: cannot list LAN addresses: {error}")?,
+                        "public",
+                        &format!("{url}{}", flavor.suffix()),
+                        color,
+                    )?;
+                } else {
+                    write_output_url(
+                        errors,
+                        "public",
+                        "internet tunnel active; URL hidden by output.show (--verbose to display)",
+                        color,
+                    )?;
+                }
+            }
+            if let Some(registration) = registration.as_ref() {
+                let show_tailnet = shows_output(
+                    &global.output,
+                    arguments.verbose,
+                    crate::config::OutputUrl::Tailscale,
+                );
+                if config.funnel && !show_tailnet {
+                    write_output_url(
+                        errors,
+                        "tailscale",
+                        "public Funnel active; URL hidden by output.show (--verbose to display)",
+                        color,
+                    )?;
+                } else if config.funnel || show_tailnet {
+                    let exposure = if config.funnel {
+                        " (public Funnel)"
+                    } else {
+                        " (tailnet only)"
+                    };
+                    write_output_url(
+                        errors,
+                        "tailscale",
+                        &format!("{}{exposure}", registration.url),
+                        color,
+                    )?;
                 }
             }
             if let Some(warning) = &running.warning {
@@ -2978,7 +3225,7 @@ fn tunnel_command(
                 framework: crate::framework::FrameworkChoice::Disabled,
             };
             with_caddy_routes(global, alias.tls, !alias.tls, |routes| {
-                let (mut tunnel, _) = crate::ngrok::start(
+                let (mut tunnel, url) = crate::ngrok::start(
                     &config,
                     alias.id,
                     &alias.target,
@@ -2989,6 +3236,7 @@ fn tunnel_command(
                         ca: upstream_ca.as_deref(),
                     }),
                 )?;
+                eprintln!("{}", tunnel.flavor.legacy_line(&config.hostname, &url));
                 let mut signals =
                     crate::process::ForwardedSignals::new().map_err(io::Error::other)?;
                 let mut code = 0;
@@ -3041,6 +3289,7 @@ fn write_tunnels(registry: &crate::state::Registry, output: &mut impl Write) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::io::{self, Write};
     #[cfg(unix)]
@@ -3050,8 +3299,9 @@ mod tests {
 
     use super::{
         AliasCommand, CaCommand, Command, CompletionShell, CompletionsArgs, ConfigCommand,
-        ConfigKey, ConfigSetArgs, UpdateArgs, completions_command, drift_messages, parse_from,
-        set_config_value, sha256_hex, write_certificate, write_registry_list,
+        ConfigKey, ConfigSetArgs, UpdateArgs, color_enabled, completions_command, drift_messages,
+        lan_ip_mode, parse_from, set_config_value, sha256_hex, shows_output, write_certificate,
+        write_lan_addresses, write_output_url, write_registry_list, write_run_header,
     };
     use crate::state::{Alias, Lease, LeaseState, Registry, Scheme};
     use uuid::Uuid;
@@ -3065,6 +3315,122 @@ mod tests {
     }
 
     #[test]
+    fn run_output_is_aligned_and_color_is_opt_in() {
+        let mut plain = Vec::new();
+        write_run_header(&mut plain, "web.localhost", 5173, false).unwrap();
+        write_output_url(&mut plain, "local", "https://web.localhost", false).unwrap();
+        write_output_url(&mut plain, "", "+2 more interfaces (--verbose)", false).unwrap();
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            "nook: web.localhost (port 5173)\n  local      https://web.localhost\n             +2 more interfaces (--verbose)\n"
+        );
+
+        let mut colored = Vec::new();
+        write_run_header(&mut colored, "web.localhost", 5173, true).unwrap();
+        write_output_url(&mut colored, "local", "https://web.localhost", true).unwrap();
+        let colored = String::from_utf8(colored).unwrap();
+        assert!(colored.contains("\x1b[1mnook:\x1b[0m"));
+        assert!(colored.contains("\x1b[36mlocal     \x1b[0m"));
+    }
+
+    #[test]
+    fn output_preferences_cover_categories_lan_modes_and_no_color() {
+        let settings = crate::config::OutputSettings {
+            show: BTreeSet::from([crate::config::OutputUrl::Local]),
+            lan_ips: crate::config::LanIpMode::Hidden,
+            ..crate::config::OutputSettings::default()
+        };
+        assert!(shows_output(
+            &settings,
+            false,
+            crate::config::OutputUrl::Local
+        ));
+        assert!(!shows_output(
+            &settings,
+            false,
+            crate::config::OutputUrl::Lan
+        ));
+        assert!(shows_output(&settings, true, crate::config::OutputUrl::Lan));
+
+        assert_eq!(
+            lan_ip_mode(&settings, false),
+            crate::config::LanIpMode::Hidden
+        );
+        assert_eq!(lan_ip_mode(&settings, true), crate::config::LanIpMode::All);
+        assert!(color_enabled(crate::config::ColorMode::Auto, true, false));
+        assert!(!color_enabled(crate::config::ColorMode::Auto, true, true));
+        assert!(!color_enabled(crate::config::ColorMode::Auto, false, false));
+        assert!(color_enabled(crate::config::ColorMode::Always, false, true));
+        assert!(!color_enabled(crate::config::ColorMode::Never, true, false));
+    }
+
+    #[test]
+    fn lan_address_output_honors_auto_all_hidden_and_bind() {
+        let addresses = vec![
+            ("wlan0".into(), "192.168.1.13".parse().unwrap()),
+            ("eth0".into(), "192.168.1.15".parse().unwrap()),
+            ("docker0".into(), "172.18.0.1".parse().unwrap()),
+            ("tailscale0".into(), "100.83.185.25".parse().unwrap()),
+            ("vmnet1".into(), "192.168.16.1".parse().unwrap()),
+        ];
+        let render = |mode, bind: std::net::IpAddr| {
+            let mut output = Vec::new();
+            write_lan_addresses(&mut output, &addresses, bind, 5173, mode, false).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let wildcard = "0.0.0.0".parse().unwrap();
+
+        let automatic = render(crate::config::LanIpMode::Auto, wildcard);
+        assert!(automatic.contains("http://192.168.1.13:5173"));
+        assert!(automatic.contains("http://192.168.1.15:5173"));
+        assert!(automatic.contains("+3 more interfaces (--verbose)"));
+        assert!(!automatic.contains("172.18.0.1"));
+        assert!(!automatic.contains("100.83.185.25"));
+        assert!(!automatic.contains("192.168.16.1"));
+
+        let all = render(crate::config::LanIpMode::All, wildcard);
+        assert!(all.contains("http://172.18.0.1:5173"));
+        assert!(all.contains("http://100.83.185.25:5173"));
+        assert!(all.contains("http://192.168.16.1:5173"));
+        assert!(!all.contains("more interfaces"));
+        assert!(render(crate::config::LanIpMode::Hidden, wildcard).is_empty());
+
+        let bound = render(
+            crate::config::LanIpMode::All,
+            "192.168.1.13".parse().unwrap(),
+        );
+        assert!(bound.contains("http://192.168.1.13:5173"));
+        assert!(!bound.contains("192.168.1.15"));
+
+        let bound_virtual = render(
+            crate::config::LanIpMode::Auto,
+            "100.83.185.25".parse().unwrap(),
+        );
+        assert!(bound_virtual.contains("http://100.83.185.25:5173"));
+        assert!(!bound_virtual.contains("hidden"));
+    }
+
+    #[test]
+    fn lan_address_output_filters_before_deduplicating_shared_addresses() {
+        let address = "192.168.1.20".parse().unwrap();
+        let addresses = vec![("docker0".into(), address), ("eth0".into(), address)];
+        let mut output = Vec::new();
+        write_lan_addresses(
+            &mut output,
+            &addresses,
+            "0.0.0.0".parse().unwrap(),
+            5173,
+            crate::config::LanIpMode::Auto,
+            false,
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("http://192.168.1.20:5173").count(), 1);
+        assert!(!output.contains("hidden"));
+        assert!(!output.contains("more interface"));
+    }
+
+    #[test]
     fn parses_name_before_run_and_all_run_options() {
         let cli = parse(&[
             "api",
@@ -3074,6 +3440,7 @@ mod tests {
             "5173",
             "--strict-port",
             "--force",
+            "--verbose",
             "--config",
             "custom.toml",
             "--local",
@@ -3092,6 +3459,7 @@ mod tests {
         assert_eq!(run.app_port, Some(5173));
         assert!(run.strict_port);
         assert!(run.force);
+        assert!(run.verbose);
         assert_eq!(
             run.config.as_deref(),
             Some(std::path::Path::new("custom.toml"))
@@ -3442,6 +3810,12 @@ mod tests {
                 command: ConfigCommand::Path
             })
         ));
+        assert!(matches!(
+            parse(&["config", "migrate"]).command,
+            Command::Config(super::ConfigArgs {
+                command: ConfigCommand::Migrate
+            })
+        ));
 
         let set = parse(&["config", "set", "caddy-admin", "unix:///run/caddy.sock"]);
         let Command::Config(super::ConfigArgs {
@@ -3471,6 +3845,50 @@ mod tests {
                 ConfigSetArgs {
                     key: ConfigKey::RunBindAddress,
                     value: "not-an-ip".into(),
+                }
+            )
+            .is_err()
+        );
+
+        set_config_value(
+            &mut config,
+            ConfigSetArgs {
+                key: ConfigKey::OutputShow,
+                value: "local, public".into(),
+            },
+        )
+        .unwrap();
+        set_config_value(
+            &mut config,
+            ConfigSetArgs {
+                key: ConfigKey::OutputLanIps,
+                value: "all".into(),
+            },
+        )
+        .unwrap();
+        set_config_value(
+            &mut config,
+            ConfigSetArgs {
+                key: ConfigKey::OutputColor,
+                value: "never".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            config.output.show,
+            BTreeSet::from([
+                crate::config::OutputUrl::Local,
+                crate::config::OutputUrl::Public,
+            ])
+        );
+        assert_eq!(config.output.lan_ips, crate::config::LanIpMode::All);
+        assert_eq!(config.output.color, crate::config::ColorMode::Never);
+        assert!(
+            set_config_value(
+                &mut config,
+                ConfigSetArgs {
+                    key: ConfigKey::OutputLanIps,
+                    value: "sometimes".into(),
                 }
             )
             .is_err()

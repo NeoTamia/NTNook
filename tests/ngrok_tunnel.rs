@@ -101,6 +101,12 @@ fn ngrok_discovers_owned_url_and_cleans_up_without_touching_caddy() {
     let foreign = std::net::TcpListener::bind("127.0.0.1:4040").unwrap();
     let c = fixture();
     let root = c.root();
+    let config_path = root.join("config/nook/config.toml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str(
+        "\n[output]\nshow = [\"local\", \"public\"]\nlan_ips = \"hidden\"\ncolor = \"never\"\n",
+    );
+    fs::write(&config_path, config).unwrap();
     let original: Value = serde_json::from_str(&c.config_json()).unwrap();
     let mut child = Running(
         nook(root)
@@ -121,6 +127,14 @@ fn ngrok_discovers_owned_url_and_cleans_up_without_touching_caddy() {
             .unwrap()
             .starts_with("https://fixture-")
     );
+    until(|| {
+        fs::read_to_string(root.join("nook.log"))
+            .unwrap_or_default()
+            .contains(" (ngrok, direct upstream)")
+    });
+    let log = fs::read_to_string(root.join("nook.log")).unwrap();
+    assert!(log.contains("  local      https://web.localhost\n"));
+    assert!(log.contains("  public     https://fixture-"));
     let registry = state(root);
     let entry = registry["tunnels"]
         .as_object()

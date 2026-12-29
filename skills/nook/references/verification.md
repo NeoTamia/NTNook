@@ -5,8 +5,15 @@
 The tracked launch prints information to stderr, for example:
 
 ```text
-nook: domain=web.localhost url=https://web.localhost port=5173
+nook: web.localhost (port 5173)
+  local      https://web.localhost
 ```
+
+Other enabled exposures appear on labelled `lan`, `public` and `tailscale` lines. Use the URL on the
+`local` line unless the task explicitly requires another exposure. For single-app launches, `--verbose`
+reveals categories and LAN addresses hidden by the user's global `[output]` preferences. Active public
+tunnel and Funnel exposures are always announced; excluding their category hides the URL behind an
+explicit `--verbose` message.
 
 Use that URL, including its scheme. `NOOK_URL` is available inside the child;
 workspace env references provide sibling URLs. Neither sets the parent shell's

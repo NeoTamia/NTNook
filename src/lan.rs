@@ -60,18 +60,55 @@ pub(crate) fn hostnames(localhost: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
+pub(crate) fn interface_addresses() -> io::Result<Vec<(String, Ipv4Addr)>> {
     let mut addresses: Vec<_> = if_addrs::get_if_addrs()?
         .into_iter()
         .filter(|interface| interface.is_oper_up())
         .filter_map(|interface| match interface.addr {
-            if_addrs::IfAddr::V4(address) if !address.ip.is_loopback() => Some(address.ip),
+            if_addrs::IfAddr::V4(address) if !address.ip.is_loopback() => {
+                Some((interface.name, address.ip))
+            }
             _ => None,
         })
         .collect();
-    addresses.sort_unstable();
+    addresses.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    Ok(addresses)
+}
+
+pub(crate) fn addresses() -> io::Result<Vec<Ipv4Addr>> {
+    let mut addresses: Vec<_> = interface_addresses()?
+        .into_iter()
+        .map(|(_, address)| address)
+        .collect();
     addresses.dedup();
     Ok(addresses)
+}
+
+pub(crate) fn is_virtual_interface(name: &str, address: Ipv4Addr) -> bool {
+    let name = name.to_ascii_lowercase();
+    let octets = address.octets();
+    name.contains("tailscale")
+        || [
+            "docker",
+            "br-",
+            "virbr",
+            "wsl",
+            "vmware",
+            "vmnet",
+            "vboxnet",
+            "hyper-v",
+            "vethernet",
+            "podman",
+            "veth",
+            "cni",
+            "zt",
+            "tun",
+            "wg",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || address.is_link_local()
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
 }
 
 pub(crate) struct Advertisement {
@@ -220,6 +257,44 @@ mod tests {
         let mut route = serde_json::json!({"match": [{"host": ["api.local"]}]});
         add_alternate_host(&mut route, "api.localhost");
         assert_eq!(route["match"][0]["host"], serde_json::json!(["api.local"]));
+    }
+
+    #[test]
+    fn automatic_lan_filtering_targets_common_virtual_interfaces() {
+        assert!(is_virtual_interface(
+            "docker0",
+            "172.18.0.1".parse().unwrap()
+        ));
+        assert!(is_virtual_interface(
+            "br-1234",
+            "192.168.16.1".parse().unwrap()
+        ));
+        for name in ["vmnet1", "podman0", "veth0", "cni0", "zt0", "tun0", "wg0"] {
+            assert!(
+                is_virtual_interface(name, "172.18.0.20".parse().unwrap()),
+                "{name}"
+            );
+        }
+        assert!(is_virtual_interface(
+            "Tailscale",
+            "192.168.1.20".parse().unwrap()
+        ));
+        assert!(is_virtual_interface(
+            "wlan0",
+            "100.83.185.25".parse().unwrap()
+        ));
+        assert!(is_virtual_interface(
+            "eth0",
+            "169.254.1.20".parse().unwrap()
+        ));
+        assert!(!is_virtual_interface(
+            "wlan0",
+            "192.168.1.20".parse().unwrap()
+        ));
+        assert!(!is_virtual_interface(
+            "eth0",
+            "172.18.0.20".parse().unwrap()
+        ));
     }
 
     #[test]

@@ -171,7 +171,8 @@ nook run --name api -- bun run dev
 ```
 
 ```text
-nook: domain=api.localhost url=https://api.localhost port=5173
+nook: api.localhost (port 5173)
+  local      https://api.localhost
 ```
 
 Your app is now at `https://api.localhost`. It receives `PORT`, `HOST` and `NOOK_URL`, and Vite, Nuxt

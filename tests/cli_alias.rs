@@ -185,19 +185,65 @@ fn run_reports_inferred_domain_url_and_effective_port() {
     server.join().unwrap();
     assert_success(&run);
     let stderr = String::from_utf8(run.stderr).unwrap();
-    let info = stderr
+    let header = stderr
         .lines()
-        .find(|line| line.starts_with("nook: "))
+        .find(|line| line.starts_with("nook: inferred-app.localhost (port "))
         .expect("run information must be printed");
-    assert!(info.contains("domain=inferred-app.localhost"));
-    assert!(info.contains("url=https://inferred-app.localhost"));
-    let port = info
-        .split("port=")
-        .nth(1)
+    assert!(stderr.contains("  local      https://inferred-app.localhost\n"));
+    let port = header
+        .strip_prefix("nook: inferred-app.localhost (port ")
+        .and_then(|value| value.strip_suffix(')'))
         .and_then(|value| value.parse::<u16>().ok())
         .expect("effective port must be printed as a u16");
     assert_ne!(port, 0);
     assert!(routes.lock().unwrap().is_empty());
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn run_honors_output_categories_color_and_verbose() {
+    let (directory, config_home, state_home) = temporary_homes("run-output-preferences");
+    let project = directory.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let settings = "show = [\"public\"]\nlan_ips = \"hidden\"\ncolor = \"always\"";
+
+    let filtered = run_with_output_settings(
+        &project,
+        &config_home,
+        &state_home,
+        settings,
+        &["run", "--name", "filtered"],
+    );
+    assert_success(&filtered);
+    let filtered_stderr = String::from_utf8_lossy(&filtered.stderr);
+    assert!(filtered_stderr.contains("\x1b[1mnook:"));
+    assert!(!filtered_stderr.contains("https://filtered.localhost"));
+    assert!(!filtered_stderr.contains("lan ips"));
+
+    let verbose = run_with_output_settings(
+        &project,
+        &config_home,
+        &state_home,
+        settings,
+        &["run", "--verbose", "--name", "verbose"],
+    );
+    assert_success(&verbose);
+    let verbose_stderr = String::from_utf8_lossy(&verbose.stderr);
+    assert!(verbose_stderr.contains("https://verbose.localhost"));
+    assert!(verbose_stderr.contains("\x1b[36mlocal"));
+
+    let plain = run_with_output_settings(
+        &project,
+        &config_home,
+        &state_home,
+        "show = [\"local\"]\nlan_ips = \"hidden\"\ncolor = \"never\"",
+        &["run", "--name", "plain"],
+    );
+    assert_success(&plain);
+    let plain_stderr = String::from_utf8_lossy(&plain.stderr);
+    assert!(plain_stderr.contains("  local      https://plain.localhost\n"));
+    assert!(!plain_stderr.contains("\x1b["));
+
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -568,9 +614,45 @@ fn temporary_homes(name: &str) -> (std::path::PathBuf, std::path::PathBuf, std::
 fn write_global_config(config_home: &Path, address: std::net::SocketAddr) {
     fs::write(
         config_home.join("nook/config.toml"),
-        format!("format_version = 1\ncaddy_admin = \"http://{address}\"\n"),
+        format!(
+            "format_version = 1\ncaddy_admin = \"http://{address}\"\n\n[output]\nshow = [\"local\", \"lan\", \"public\", \"tailscale\"]\nlan_ips = \"auto\"\ncolor = \"never\"\n"
+        ),
     )
     .unwrap();
+}
+
+fn run_with_output_settings(
+    project: &Path,
+    config_home: &Path,
+    state_home: &Path,
+    settings: &str,
+    arguments: &[&str],
+) -> Output {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        config_home.join("nook/config.toml"),
+        format!(
+            "format_version = 1\ncaddy_admin = \"http://{}\"\n\n[output]\n{settings}\n",
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let routes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let server_routes = Arc::clone(&routes);
+    let server = thread::spawn(move || serve_caddy(listener, server_routes, 7));
+    let script = "import os,socket,time;s=socket.socket();s.bind(('127.0.0.1',int(os.environ['PORT'])));s.listen();time.sleep(.1)";
+    let output = Command::new(env!("CARGO_BIN_EXE_nook"))
+        .env("NOOK_DISABLE_UPDATE_CHECK", "1")
+        .args(arguments)
+        .args(["--", "/usr/bin/python3", "-c", script])
+        .current_dir(project)
+        .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_STATE_HOME", state_home)
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(routes.lock().unwrap().is_empty());
+    output
 }
 
 fn wait_for_lease(state_home: &Path, hostname: &str) {
