@@ -575,6 +575,7 @@ fn inspect_project(
         framework: args.framework.clone(),
         no_framework: args.no_framework,
         force: false,
+        verbose: false,
     };
     let bind = global.map_or_else(
         || config::GlobalConfig::default().run_bind_address,

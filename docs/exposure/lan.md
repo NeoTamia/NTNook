@@ -9,8 +9,9 @@ nook run --name web --lan -- vite
 ```
 
 ```text
-nook: domain=web.localhost url=https://web.localhost port=5173
-nook: lan_url=http://web.local
+nook: web.localhost (port 5173)
+  local      https://web.localhost
+  lan        http://web.local
 ```
 
 The application keeps its dynamic port and its bind address (`127.0.0.1` by default). Caddy forwards
@@ -18,8 +19,8 @@ The application keeps its dynamic port and its bind address (`127.0.0.1` by defa
 URL keeps working.
 
 A multi-label name gets two LAN names: `api.shop` is announced and routed as `http://api-shop.local`
-(`lan_url`, `NOOK_LAN_URL`) and `http://api.shop.local` (`lan_alt_url`). Windows only resolves
-single-label `.local` names through mDNS, so use the dashed name there.
+(the `lan` line and `NOOK_LAN_URL`) and `http://api.shop.local` (the `lan alt` line). Windows only
+resolves single-label `.local` names through mDNS, so use the dashed name there.
 
 ## Requirements
 
@@ -47,7 +48,9 @@ nook run --name web --lan --run-bind-address 0.0.0.0 -- vite
 ```
 
 Nook then also prints URLs such as `http://192.168.1.20:5173`. Add `--app-port 5173 --strict-port` to
-fix that port. With the default loopback bind, other devices only go through Caddy.
+fix that port. With the default loopback bind, other devices only go through Caddy. By default, common
+virtual interfaces are hidden; for single-app runs, use `--verbose` or set `output.lan_ips = "all"`
+globally to print every address, or `"hidden"` to omit direct IP URLs.
 
 ## Configuration
 

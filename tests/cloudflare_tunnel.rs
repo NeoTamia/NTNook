@@ -374,6 +374,12 @@ fn quick_tunnel_routes_tls_and_recovers_without_leaking_ownership() {
     }
     let c = fixture();
     let root = c.root();
+    let config_path = root.join("config/nook/config.toml");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str(
+        "\n[output]\nshow = [\"local\", \"public\"]\nlan_ips = \"hidden\"\ncolor = \"never\"\n",
+    );
+    fs::write(&config_path, config).unwrap();
     let original: Value = serde_json::from_str(&c.config_json()).unwrap();
     let mut child = Running(
         nook(root)
@@ -401,6 +407,14 @@ fn quick_tunnel_routes_tls_and_recovers_without_leaking_ownership() {
             .unwrap()
             .starts_with("https://fixture-")
     );
+    until(|| {
+        fs::read_to_string(root.join("nook.log"))
+            .unwrap_or_default()
+            .contains(" (Cloudflare, ephemeral, no SSE)")
+    });
+    let log = fs::read_to_string(root.join("nook.log")).unwrap();
+    assert!(log.contains("  local      https://web.localhost\n"));
+    assert!(log.contains("  public     https://fixture-"));
     let registry = state(root);
     let entry = registry["tunnels"]
         .as_object()
@@ -485,7 +499,7 @@ fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
     let config_path = root.join("config/nook/config.toml");
     let mut config = fs::read_to_string(&config_path).unwrap();
     config.push_str(&format!(
-        "domain = \"example.test\"\n[cloudflare.zones.\"example.test\"]\norigin_cert = {:?}\n[cloudflare.zones.\"missing.test\"]\norigin_cert = \"/nonexistent/cert.pem\"\n",
+        "domain = \"example.test\"\n[cloudflare.zones.\"example.test\"]\norigin_cert = {:?}\n[cloudflare.zones.\"missing.test\"]\norigin_cert = \"/nonexistent/cert.pem\"\n[output]\nshow = [\"local\"]\nlan_ips = \"hidden\"\ncolor = \"never\"\n",
         cert.to_str().unwrap()
     ));
     fs::write(&config_path, config).unwrap();
@@ -519,6 +533,13 @@ fn named_tunnel_uses_a_stable_hostname_on_the_configured_domain() {
         let env: Value =
             serde_json::from_slice(&fs::read(root.join("app-env.json")).unwrap()).unwrap();
         assert_eq!(env["NOOK_TUNNEL_URL"], "https://web-feature.example.test");
+        until(|| {
+            fs::read_to_string(root.join("nook.log"))
+                .unwrap_or_default()
+                .contains("internet tunnel active; URL hidden by output.show")
+        });
+        let log = fs::read_to_string(root.join("nook.log")).unwrap();
+        assert!(!log.contains("https://web-feature.example.test"));
         let registry = state(root);
         let id = registry["tunnels"]
             .as_object()

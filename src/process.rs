@@ -363,6 +363,8 @@ pub(crate) struct RunningChild {
     pub(crate) lease_id: Uuid,
     pub(crate) hostname: String,
     pub(crate) port: u16,
+    pub(crate) tunnel_url: Option<String>,
+    pub(crate) tunnel_flavor: Option<crate::tunnel::TunnelFlavor>,
     pub(crate) warning: Option<String>,
     tls: bool,
     bind_address: IpAddr,
@@ -701,6 +703,10 @@ pub(crate) fn spawn_prepared_run(
         .port;
     let owner_id = prepared.owner_id;
     let exposed = prepared.exposed.clone();
+    let tunnel_url = exposed
+        .iter()
+        .find(|(key, _)| key == crate::tunnel::URL_VARIABLE)
+        .map(|(_, value)| value.to_string_lossy().into_owned());
     let mut warnings = prepared.warnings.clone();
     let (argv, environment) = child_command(config, port, &exposed);
     prepared
@@ -728,11 +734,14 @@ pub(crate) fn spawn_prepared_run(
         None
     };
     let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+    let tunnel_flavor = prepared.tunnel.as_ref().map(|tunnel| tunnel.flavor);
     Ok(RunningChild {
         child,
         lease_id: owner_id,
         hostname: config.hostname.clone(),
         port,
+        tunnel_url,
+        tunnel_flavor,
         warning,
         tls: config.tls,
         bind_address: config.bind_address,
@@ -1427,25 +1436,31 @@ fn spawn_child_options(
             .env_remove("NGROK_AUTHTOKEN")
             .env_remove("NGROK_API_KEY");
     }
-    if prefix.is_some() || auxiliary {
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-    } else {
-        command
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-    }
-    // Session members keep the runner's inherited streams, but must never
-    // take its foreground or propagate a background stdin stop to its group.
+    // Session members keep the runner's inherited stdout/stderr, but get null
+    // stdin: they run in a background process group and would be suspended by
+    // SIGTTIN on a terminal read. They also never take the foreground.
     // The root runner carries SESSION_VARIABLE; only members carry PROCESS_VARIABLE.
     let terminal_job_control = !auxiliary
         && prefix.is_none()
         && !environment
             .iter()
             .any(|(key, _)| key == crate::workspace_session::PROCESS_VARIABLE);
+    if prefix.is_some() || auxiliary {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    } else {
+        let stdin = if terminal_job_control {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        };
+        command
+            .stdin(stdin)
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+    }
     configure_child(&mut command, terminal_job_control);
     // Acquire before spawn: Command::spawn only returns after exec, so the
     // child claims the TTY in pre_exec. Nook keeps SIGTTOU ignored so later
