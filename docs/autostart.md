@@ -69,7 +69,8 @@ Without systemd, call `nook autostart run` from your session startup instead.
 `enable` adds a `Nook` value to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no elevation is
 needed. Like on Linux, `enable` also restores routes now, in the background. At login, a console
 window flashes while Nook detaches, and the output of the last run goes to `autostart.log` next to
-the state file (`%LOCALAPPDATA%\Nook\autostart.log`).
+the state file (`%LOCALAPPDATA%\Nook\autostart.log`, or `%XDG_STATE_HOME%\nook\autostart.log` when
+`XDG_STATE_HOME` is set).
 
 Windows has no equivalent of the socket watcher: run `nook prune` after restarting Caddy.
 
