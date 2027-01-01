@@ -225,7 +225,7 @@ nook stop api       # stop a run
 nook status         # reconcile and check Caddy, routes and CA trust
 nook doctor         # inspect without changing anything
 nook prune          # clean up after crashes
-nook autostart enable  # restore routes after a reboot or a Caddy restart
+nook autostart enable  # restore routes at login (and after Caddy restarts, with a Unix socket)
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

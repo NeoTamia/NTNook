@@ -3,10 +3,12 @@
 Nook adds its routes to Caddy through the Admin API, and Caddy keeps those changes in memory. When
 Caddy starts again from its Caddyfile (after a reboot, `systemctl restart caddy` or
 `systemctl reload caddy`), every Nook route is gone: aliases, Compose endpoints and runs answer with
-an error until the next Nook command reconciles them.
+an error until a Nook command reconciles them.
 
-Nook's state still holds every route. Any command that reconciles (`nook list`, `nook status`,
-`nook prune`) puts them back. `nook autostart` runs that reconciliation for you:
+Nook's state still holds every route. A command that reconciles (`nook list`, `nook status`,
+`nook prune`) puts back the routes of aliases, Compose endpoints and runs that are still alive. A
+reboot also stops the processes of `nook run`: reconciliation removes those runs, so start them
+again. `nook autostart` runs that reconciliation for you:
 
 ```sh
 nook autostart enable    # install the login hook and restore now
@@ -57,8 +59,9 @@ Without systemd, call `nook autostart run` from your session startup instead.
 ## Windows
 
 `enable` adds a `Nook` value to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no elevation is
-needed. At login, a console window flashes while Nook detaches, and the output of the last run goes
-to `autostart.log` next to the state file (`%LOCALAPPDATA%\Nook\autostart.log`).
+needed. Like on Linux, `enable` also restores routes now, in the background. At login, a console
+window flashes while Nook detaches, and the output of the last run goes to `autostart.log` next to
+the state file (`%LOCALAPPDATA%\Nook\autostart.log`).
 
 Windows has no equivalent of the socket watcher: run `nook prune` after restarting Caddy.
 

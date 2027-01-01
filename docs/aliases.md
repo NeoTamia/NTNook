@@ -2,8 +2,8 @@
 
 An alias is a route to a service Nook does not start: a container, a server running elsewhere, a
 port you already use. It stays in Nook's state until you remove it. Caddy forgets it when it
-restarts from its Caddyfile; the next Nook command restores it, or
-[`nook autostart`](autostart.md) does it for you.
+restarts from its Caddyfile; the next command that reconciles (`nook list`, `nook status`,
+`nook prune`) restores it, or [`nook autostart`](autostart.md) does it for you.
 
 ```sh
 nook alias set api 3000

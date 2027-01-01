@@ -120,19 +120,18 @@ fn restore(
 }
 
 /// What a later attempt could still change. A stopped container is settled: its
-/// route comes back with the next Nook command once it runs again.
+/// route comes back with the next reconciling command once it runs again.
 fn pending_reason(registry: &crate::state::Registry) -> Option<String> {
     if let Some(operation) = registry.pending_operations.first() {
         return Some(format!("recovery operation {} is pending", operation.id));
     }
     crate::compose::observations(registry)
-        .find(|(_, endpoint)| {
-            endpoint.desired
-                && !endpoint.active
-                && matches!(
-                    endpoint.status.as_str(),
-                    "unknown" | "starting" | "route-pending" | "removal-pending"
-                )
+        .find(|(_, endpoint)| match endpoint.status.as_str() {
+            // Docker was not observed or a route write failed: `active` still
+            // holds its value from before Caddy lost the route.
+            "unknown" | "route-pending" | "removal-pending" => true,
+            "starting" => endpoint.desired,
+            _ => false,
         })
         .map(|(_, endpoint)| {
             format!(
@@ -202,19 +201,32 @@ fn unit_directory_with(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> crat
         .ok_or_else(|| io::Error::other("HOME is not set").into())
 }
 
-/// Quotes one word of a systemd command line or assignment.
+/// Quotes one word of a systemd command line, where `$` expands variables.
 #[cfg(unix)]
 fn systemd_quote(value: &str) -> crate::Result<String> {
+    quote_systemd_word(value, true)
+}
+
+/// Quotes one `Environment=` assignment, where `$` is literal.
+#[cfg(unix)]
+fn systemd_quote_assignment(value: &str) -> crate::Result<String> {
+    quote_systemd_word(value, false)
+}
+
+#[cfg(unix)]
+fn quote_systemd_word(value: &str, expands_variables: bool) -> crate::Result<String> {
     if value.contains(['\n', '\r']) {
         return Err(
             io::Error::other(format!("`{value}` cannot be written to a systemd unit")).into(),
         );
     }
-    let escaped = value
+    let mut escaped = value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
-        .replace('%', "%%")
-        .replace('$', "$$");
+        .replace('%', "%%");
+    if expands_variables {
+        escaped = escaped.replace('$', "$$");
+    }
     Ok(format!("\"{escaped}\""))
 }
 
@@ -272,7 +284,7 @@ fn render_units(
     for (key, value) in environment {
         service.push_str(&format!(
             "Environment={}\n",
-            systemd_quote(&format!("{key}={value}"))?
+            systemd_quote_assignment(&format!("{key}={value}"))?
         ));
     }
     service.push_str(&format!(
@@ -483,6 +495,14 @@ fn enable(
         "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &command, "/f",
     ]))?;
     writeln!(output, "installed {RUN_KEY}\\{RUN_VALUE}")?;
+    // Restore now as well, like the Linux hook, without holding this terminal.
+    Command::new(executable()?)
+        .args(hook_arguments(caddy_socket))
+        .arg("--detach")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
     writeln!(
         output,
         "routes are restored at login; run `nook prune` after restarting Caddy"
@@ -589,6 +609,10 @@ mod tests {
             r#""/opt/100%% \"$$HOME\"\\nook""#
         );
         assert!(systemd_quote("a\nb").is_err());
+        assert_eq!(
+            systemd_quote_assignment(r#"XDG_STATE_HOME=/tmp/100% "$x"\s"#).unwrap(),
+            r#""XDG_STATE_HOME=/tmp/100%% \"$x\"\\s""#
+        );
     }
 
     #[cfg(unix)]
@@ -669,11 +693,31 @@ mod tests {
         registry.compose_projects.insert("app".into(), project);
         assert_eq!(pending_reason(&registry), None);
 
-        routes.values_mut().next().unwrap().status = "starting".into();
-        registry.compose_projects.insert(
-            "app".into(),
-            crate::compose::Project::for_tests("app", routes),
+        let with_status = |status: &str, active: bool, desired: bool| {
+            let mut routes = routes.clone();
+            let endpoint = routes.values_mut().next().unwrap();
+            endpoint.status = status.into();
+            endpoint.active = active;
+            endpoint.desired = desired;
+            let mut registry = crate::state::Registry::default();
+            registry.compose_projects.insert(
+                "app".into(),
+                crate::compose::Project::for_tests("app", routes),
+            );
+            pending_reason(&registry)
+        };
+        assert!(
+            with_status("starting", false, true)
+                .unwrap()
+                .contains("is starting")
         );
-        assert!(pending_reason(&registry).unwrap().contains("is starting"));
+        // An endpoint active before the reboot keeps `active` while Docker or
+        // Caddy cannot be reached yet.
+        for status in ["unknown", "route-pending"] {
+            assert!(with_status(status, true, true).is_some(), "{status}");
+        }
+        assert!(with_status("removal-pending", false, false).is_some());
+        assert_eq!(with_status("ready", true, true), None);
+        assert_eq!(with_status("degraded", true, true), None);
     }
 }
