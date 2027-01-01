@@ -169,8 +169,9 @@ cleanup pending. When Docker is unavailable or its engine identity changed,
 Nook preserves ownership evidence instead of assuming the stack disappeared.
 If the original engine is gone for good (Docker reinstalled or reset), run
 `nook compose down --forget` from the registered root: it withdraws the project's
-Nook routes and registration, and never touches Docker, so its containers,
-networks and volumes stay where they are.
+Nook routes and registration, and never calls Docker (it works with Docker
+stopped or uninstalled), so its containers, networks and volumes stay where
+they are.
 
 `doctor`, MCP reads, and `list/status --read-only --json` only observe recorded
 Compose intent and Caddy configuration. They never invoke Docker, reconcile routes,

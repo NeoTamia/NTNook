@@ -150,6 +150,8 @@ fn main() {
         nook(&["compose", "down", "--forget", "web"]).status.code() == Some(2),
         "--forget releases the whole project"
     );
+    // Docker may be stopped or uninstalled: forgetting never calls it.
+    let _ = fs::remove_file(root.join("calls.jsonl"));
     let forgot = nook(&["compose", "down", "--forget"]);
     assert!(
         forgot.status.success(),
@@ -164,10 +166,15 @@ fn main() {
             .is_none_or(|projects| projects.is_empty()),
         "{registry}"
     );
-    let calls = fs::read_to_string(root.join("calls.jsonl")).unwrap_or_default();
     assert!(
-        !calls.contains("\"stop\"") && !calls.contains("\"rm\"") && !calls.contains("\"down\""),
-        "forget must not touch Docker: {calls}"
+        !root.join("calls.jsonl").exists(),
+        "forget must not call Docker: {}",
+        fs::read_to_string(root.join("calls.jsonl")).unwrap_or_default()
+    );
+    let nothing_left = nook(&["compose", "down", "--forget"]);
+    assert!(!nothing_left.status.success());
+    assert!(
+        String::from_utf8_lossy(&nothing_left.stderr).contains("no registered Compose project")
     );
     fs::remove_dir_all(&root).unwrap();
     println!(

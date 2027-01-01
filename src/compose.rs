@@ -465,6 +465,12 @@ pub(crate) fn execute(
     errors: &mut impl Write,
 ) -> crate::Result<i32> {
     let store = Store::new(crate::state::state_path()?);
+    // Forget never asks Docker, which may be stopped or gone.
+    if let Action::Down(down) = &args.command
+        && down.forget
+    {
+        return forget_registered(&store, &args, global, errors);
+    }
     let docker = Docker::current()?;
     let engine = docker.engine()?;
     // Down can recover a registered project without its original files.
@@ -575,8 +581,7 @@ pub(crate) fn execute(
             routes: BTreeMap::new(),
             services: BTreeSet::new(),
         });
-    let forget = matches!(&args.command, Action::Down(down) if down.forget);
-    if !forget && (project.host != docker.host || project.engine != engine) {
+    if project.host != docker.host || project.engine != engine {
         return Err(invalid(
             "Docker engine changed; refusing to reuse registered ownership; `nook compose down --forget` releases Nook's routes without touching Docker",
         )
@@ -1019,9 +1024,6 @@ fn down_project(
         .get(&project.identity)
         .cloned()
         .ok_or_else(|| invalid("Compose project is no longer registered"))?;
-    if down.forget {
-        return forget_project(store, &project, global, errors);
-    }
     if project.engine != engine {
         return Err(invalid(
             "Docker engine identity changed; refusing teardown; `nook compose down --forget` releases Nook's routes without touching Docker",
@@ -1110,6 +1112,53 @@ fn down_project(
         writeln!(errors, "warning: route removal pending: {e}")?;
     }
     Ok(if incomplete { 1 } else { 0 })
+}
+
+/// Finds the registered project of the current or `--project-directory` root,
+/// like `down` does, without asking Docker.
+fn forget_registered(
+    store: &Store,
+    args: &Args,
+    global: &crate::config::GlobalConfig,
+    errors: &mut impl Write,
+) -> crate::Result<i32> {
+    let root = fs::canonicalize(
+        args.project_directory
+            .as_ref()
+            .cloned()
+            .unwrap_or(std::env::current_dir()?),
+    )?;
+    let registry = store.load()?;
+    let candidates: Vec<_> = registry
+        .compose_projects
+        .values()
+        .filter(|p| root == p.root && args.project.as_ref().is_none_or(|name| name == &p.name))
+        .collect();
+    let project = match candidates.as_slice() {
+        [project] => project.identity.clone(),
+        [] => {
+            return Err(invalid(format!(
+                "no registered Compose project in {}; run it from the project root, with -p if needed",
+                root.display()
+            ))
+            .into());
+        }
+        _ => {
+            return Err(invalid(
+                "multiple registered projects; specify -p with the effective project name",
+            )
+            .into());
+        }
+    };
+    let _lock = project_lock(store, &project)?;
+    // Another command may have changed or removed it before the lock.
+    let project = store
+        .load()?
+        .compose_projects
+        .get(&project)
+        .cloned()
+        .ok_or_else(|| invalid("Compose project is no longer registered"))?;
+    forget_project(store, &project, global, errors)
 }
 
 /// Withdraws a project's routes from Caddy, then its registration, and leaves
