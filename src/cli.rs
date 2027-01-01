@@ -3030,13 +3030,16 @@ pub(crate) fn missing_routes(global: &crate::config::GlobalConfig) -> crate::Res
 }
 
 /// Routes that should be in Caddy now: runs still being prepared and Compose
-/// endpoints without a route are not installed yet.
+/// endpoints without a route are not installed yet, and a stopped endpoint's
+/// route is meant to go.
 fn installed_routes(
     registry: &crate::state::Registry,
 ) -> std::collections::BTreeSet<(uuid::Uuid, String, bool)> {
     let mut expected = expected_routes(registry);
     expected.retain(|(id, _, _)| !registry.preparing.contains_key(id));
-    for (_, endpoint) in crate::compose::observations(registry).filter(|(_, e)| !e.active) {
+    for (_, endpoint) in
+        crate::compose::observations(registry).filter(|(_, e)| !e.active || !e.desired)
+    {
         expected.remove(&(
             endpoint.alias.id,
             endpoint.alias.hostname.clone(),
@@ -4199,6 +4202,17 @@ mod tests {
         registry.compose_projects.insert(
             "app".into(),
             crate::compose::Project::for_tests("app", endpoints),
+        );
+        // A stopped endpoint whose route is not removed yet.
+        let model = serde_json::json!({"name":"old","services":{"web":{"ports":[{"target":8080}],"labels":{"re.neotamia.nook.route.http.port":"8080"}}}});
+        let mut endpoints = crate::compose_config::endpoints(&model, "old", None).unwrap();
+        let endpoint = endpoints.values_mut().next().unwrap();
+        endpoint.active = true;
+        endpoint.desired = false;
+        endpoint.status = "unknown".into();
+        registry.compose_projects.insert(
+            "old".into(),
+            crate::compose::Project::for_tests("old", endpoints),
         );
         let inspection = crate::caddy::ManagedInspection {
             routes: vec![crate::caddy::ManagedObservation {

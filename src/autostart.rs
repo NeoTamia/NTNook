@@ -235,8 +235,7 @@ fn pending_reason(registry: &crate::state::Registry) -> Option<Pending> {
     // Docker is unreachable, or a container is not ready yet.
     endpoints()
         .find(|endpoint| match endpoint.status.as_str() {
-            "unknown" => true,
-            "starting" => endpoint.desired,
+            "unknown" | "starting" => endpoint.desired,
             _ => false,
         })
         .map(|endpoint| Pending {
@@ -900,6 +899,8 @@ mod tests {
                 .contains("is starting")
         );
         assert!(with_status("unknown", true, true).unwrap().container);
+        // Docker down marks every endpoint unknown, stopped ones included.
+        assert_eq!(with_status("unknown", true, false), None);
         assert!(with_status("starting", false, true).unwrap().container);
         assert!(!with_status("route-pending", true, true).unwrap().container);
         // An endpoint active before the reboot keeps `active` while Docker or
