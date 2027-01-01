@@ -110,9 +110,68 @@ fn main() {
     let config = nook(&["compose", "-p", "explicit", "config"]);
     assert!(config.status.success());
     assert!(String::from_utf8_lossy(&config.stdout).contains("explicit"));
+
+    // A project registered on an engine that is gone can only be forgotten.
+    let host = if cfg!(windows) {
+        "npipe:////./pipe/docker_engine"
+    } else {
+        "unix:///fake/docker.sock"
+    };
+    let state = root.join("state/nook/state.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(
+        &state,
+        json!({
+            "format_version": 6,
+            "compose_projects": {"old": {
+                "id": uuid::Uuid::new_v4(),
+                "identity": "old",
+                "root": fs::canonicalize(&root).unwrap(),
+                "name": "old",
+                "namespace": "old",
+                "host": host,
+                "engine": "reinstalled-engine",
+                "routes": {},
+                "services": []
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::remove_file(root.join("calls.jsonl")).unwrap();
+    let refused = nook(&["compose", "down"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("down --forget"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        nook(&["compose", "down", "--forget", "web"]).status.code() == Some(2),
+        "--forget releases the whole project"
+    );
+    let forgot = nook(&["compose", "down", "--forget"]);
+    assert!(
+        forgot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forgot.stderr)
+    );
+    assert!(String::from_utf8_lossy(&forgot.stderr).contains("left in Docker"));
+    let registry: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    assert!(
+        registry["compose_projects"]
+            .as_object()
+            .is_none_or(|projects| projects.is_empty()),
+        "{registry}"
+    );
+    let calls = fs::read_to_string(root.join("calls.jsonl")).unwrap_or_default();
+    assert!(
+        !calls.contains("\"stop\"") && !calls.contains("\"rm\"") && !calls.contains("\"down\""),
+        "forget must not touch Docker: {calls}"
+    );
     fs::remove_dir_all(&root).unwrap();
     println!(
-        "Compose CLI: help, bounded passthrough, normalization, argument fidelity and pre-mutation validation passed"
+        "Compose CLI: help, bounded passthrough, normalization, argument fidelity, pre-mutation validation and forget passed"
     );
 }
 

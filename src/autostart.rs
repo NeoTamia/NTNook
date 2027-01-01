@@ -269,15 +269,20 @@ fn missing_pending(registry: &crate::state::Registry, missing: &[String]) -> Opt
 fn pending_reason(registry: &crate::state::Registry) -> Vec<Pending> {
     let endpoints = || crate::compose::observations(registry).map(|(_, endpoint)| endpoint);
     // Nook keeps ownership until the original engine is back, and never
-    // restores these routes on another engine.
-    let blocked = endpoints()
-        .find(|endpoint| endpoint.desired && endpoint.status == ENGINE_CHANGED)
-        .map(|endpoint| {
+    // restores these routes on another engine. Only a route that was served
+    // is lost.
+    let blocked = crate::compose::observations(registry)
+        .find(|(_, endpoint)| {
+            endpoint.desired && endpoint.active && endpoint.status == ENGINE_CHANGED
+        })
+        .map(|(project, endpoint)| {
             Pending::of(
                 Kind::Blocked,
                 format!(
-                    "Compose endpoint {} belongs to another Docker engine than the one that answers",
-                    endpoint.alias.hostname
+                    "Compose endpoint {} belongs to another Docker engine than the one that answers; \
+                     if that engine is gone, `nook compose down --forget` in {} releases its routes",
+                    endpoint.alias.hostname,
+                    project.root.display()
                 ),
             )
         });
@@ -1045,12 +1050,16 @@ mod tests {
             Kind::Blocked
         );
         assert_eq!(with_status(ENGINE_CHANGED, true, false), None);
+        // A stopped project on the old engine had no route to lose.
+        assert_eq!(with_status(ENGINE_CHANGED, false, true), None);
         // A pending route write does not hide a changed engine.
         let mut both = routes.clone();
         let mut second = both.values().next().unwrap().clone();
         second.alias.hostname = "api.localhost".into();
         second.status = "route-pending".into();
-        both.values_mut().next().unwrap().status = ENGINE_CHANGED.into();
+        let changed = both.values_mut().next().unwrap();
+        changed.status = ENGINE_CHANGED.into();
+        changed.active = true;
         both.insert("api/http".into(), second);
         let mut registry = crate::state::Registry::default();
         registry.compose_projects.insert(

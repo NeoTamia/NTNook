@@ -1,7 +1,7 @@
 //! CLI-only Compose orchestration. The durable project owns routes, not the CLI PID.
 use crate::{
     compose_config::{self, Endpoint, IDENTITY, OWNER},
-    reconcile::RouteBackend,
+    reconcile::{RouteBackend, RouteError},
     state::{Registry, Store},
 };
 use clap::{Args as ClapArgs, Subcommand};
@@ -90,6 +90,11 @@ struct Up {
 struct Down {
     #[arg(long, default_value = "10")]
     timeout: u32,
+    /// Release Nook's routes and registration of the whole project without
+    /// touching Docker, for example after its Docker engine changed for good.
+    /// Its containers, networks and volumes stay where they are.
+    #[arg(long, conflicts_with = "services")]
+    forget: bool,
     services: Vec<String>,
 }
 
@@ -570,10 +575,12 @@ pub(crate) fn execute(
             routes: BTreeMap::new(),
             services: BTreeSet::new(),
         });
-    if project.host != docker.host || project.engine != engine {
-        return Err(
-            invalid("Docker engine changed; refusing to reuse registered ownership").into(),
-        );
+    let forget = matches!(&args.command, Action::Down(down) if down.forget);
+    if !forget && (project.host != docker.host || project.engine != engine) {
+        return Err(invalid(
+            "Docker engine changed; refusing to reuse registered ownership; `nook compose down --forget` releases Nook's routes without touching Docker",
+        )
+        .into());
     }
     if let Action::Down(down) = &args.command {
         drop(_lock);
@@ -1012,8 +1019,14 @@ fn down_project(
         .get(&project.identity)
         .cloned()
         .ok_or_else(|| invalid("Compose project is no longer registered"))?;
+    if down.forget {
+        return forget_project(store, &project, global, errors);
+    }
     if project.engine != engine {
-        return Err(invalid("Docker engine identity changed; refusing teardown").into());
+        return Err(invalid(
+            "Docker engine identity changed; refusing teardown; `nook compose down --forget` releases Nook's routes without touching Docker",
+        )
+        .into());
     }
     let containers = docker.containers(&project)?;
     let selected = if down.services.is_empty() {
@@ -1097,6 +1110,46 @@ fn down_project(
         writeln!(errors, "warning: route removal pending: {e}")?;
     }
     Ok(if incomplete { 1 } else { 0 })
+}
+
+/// Withdraws a project's routes from Caddy, then its registration, and leaves
+/// Docker alone.
+fn forget_project(
+    store: &Store,
+    project: &Project,
+    global: &crate::config::GlobalConfig,
+    errors: &mut impl Write,
+) -> crate::Result<i32> {
+    let _operations = store.lock_operations()?;
+    if !project.routes.is_empty() {
+        crate::cli::with_caddy_routes(
+            global,
+            project.routes.values().any(|e| e.alias.tls),
+            project.routes.values().any(|e| !e.alias.tls),
+            |routes| withdraw_routes(project, routes).map_err(|e| invalid(e.to_string()).into()),
+        )?;
+    }
+    store.mutate(|r| {
+        r.compose_projects.remove(&project.identity);
+        Ok(())
+    })?;
+    writeln!(
+        errors,
+        "forgot Compose project {}; its containers, networks and volumes are left in Docker",
+        project.name
+    )?;
+    Ok(0)
+}
+
+fn withdraw_routes(project: &Project, routes: &mut impl RouteBackend) -> Result<(), RouteError> {
+    for endpoint in project.routes.values() {
+        routes.remove_if_owned(
+            &endpoint.alias.hostname,
+            endpoint.alias.id,
+            endpoint.alias.tls,
+        )?;
+    }
+    Ok(())
 }
 
 fn sync_project(
@@ -1299,7 +1352,7 @@ fn http_ready(target: &str, hostname: &str, preserve_host: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reconcile::{RouteError, RouteSpec};
+    use crate::reconcile::RouteSpec;
     use clap::Parser;
 
     fn project() -> Project {
@@ -1377,6 +1430,23 @@ mod tests {
         assert!(check_container(&c, &p).is_ok());
         c["Config"]["Labels"][OWNER] = json!(Uuid::new_v4().to_string());
         assert!(check_container(&c, &p).is_err());
+    }
+    #[test]
+    fn forgetting_withdraws_every_owned_route() {
+        let mut p = project();
+        let mut second = p.routes["web/http"].clone();
+        second.alias.id = Uuid::new_v4();
+        second.alias.hostname = "api.app.localhost".into();
+        p.routes.insert("api/http".into(), second);
+        let ids: Vec<_> = p.routes.values().map(|e| e.alias.id).collect();
+        let mut routes = Routes::default();
+        withdraw_routes(&p, &mut routes).unwrap();
+        assert_eq!(routes.removed, ids);
+        let mut failing = Routes {
+            fail_remove: true,
+            ..Routes::default()
+        };
+        assert!(withdraw_routes(&p, &mut failing).is_err());
     }
     #[test]
     fn changed_engine_marks_endpoints_without_touching_routes() {
@@ -1493,6 +1563,7 @@ mod tests {
             stale,
             &Down {
                 timeout: 10,
+                forget: false,
                 services: Vec::new(),
             },
             &crate::config::GlobalConfig::default(),
