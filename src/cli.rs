@@ -3010,32 +3010,55 @@ fn drift_messages(
     messages
 }
 
-/// Hostnames the registry expects in Caddy that Caddy does not serve. Runs
-/// still being prepared and Compose endpoints without a route are not expected.
+/// Hostnames the registry expects in Caddy that Caddy does not serve.
 pub(crate) fn missing_routes(global: &crate::config::GlobalConfig) -> crate::Result<Vec<String>> {
-    let registry = state_store()?.load()?;
+    let expected = installed_routes(&state_store()?.load()?);
+    if expected.is_empty() {
+        return Ok(Vec::new());
+    }
     let client = crate::caddy::Client::new(&global.caddy_admin)?;
     let config = client.fetch_config()?;
-    let selection = available_servers(global, &config)?;
+    // Like reconciliation, select only the servers these routes need.
+    let selection = select_servers(
+        global,
+        &config,
+        expected.iter().any(|(_, _, tls)| *tls),
+        expected.iter().any(|(_, _, tls)| !*tls),
+    )?;
     let inspection = crate::caddy::inspect_managed(&config, &selection)?;
-    let mut expected = expected_routes(&registry);
+    Ok(missing_hostnames(&expected, &inspection))
+}
+
+/// Routes that should be in Caddy now: runs still being prepared and Compose
+/// endpoints without a route are not installed yet.
+fn installed_routes(
+    registry: &crate::state::Registry,
+) -> std::collections::BTreeSet<(uuid::Uuid, String, bool)> {
+    let mut expected = expected_routes(registry);
     expected.retain(|(id, _, _)| !registry.preparing.contains_key(id));
-    for (_, endpoint) in crate::compose::observations(&registry).filter(|(_, e)| !e.active) {
+    for (_, endpoint) in crate::compose::observations(registry).filter(|(_, e)| !e.active) {
         expected.remove(&(
             endpoint.alias.id,
             endpoint.alias.hostname.clone(),
             endpoint.alias.tls,
         ));
     }
+    expected
+}
+
+fn missing_hostnames(
+    expected: &std::collections::BTreeSet<(uuid::Uuid, String, bool)>,
+    inspection: &crate::caddy::ManagedInspection,
+) -> Vec<String> {
     let observed: BTreeSet<_> = inspection
         .routes
         .iter()
         .map(|route| (route.owner_id, route.hostname.clone(), route.tls))
         .collect();
-    Ok(expected
+    expected
         .difference(&observed)
         .map(|(_, hostname, _)| hostname.clone())
-        .collect())
+        .collect()
 }
 
 pub(crate) fn with_caddy_routes<T>(
@@ -4135,6 +4158,60 @@ mod tests {
         assert!(try_parse(&["run", "--funnel", "--no-tailscale", "--", "server"]).is_err());
         assert!(try_parse(&["alias", "api", "3000", "--funnel", "--tailscale"]).is_err());
         assert!(try_parse(&["tailscale", "reset"]).is_err());
+    }
+
+    #[test]
+    fn missing_routes_skip_what_is_not_installed_yet() {
+        let mut registry = Registry::empty();
+        let alias = |hostname: &str| Alias {
+            id: Uuid::new_v4(),
+            hostname: hostname.into(),
+            target: "http://127.0.0.1:4000".into(),
+            scheme: Scheme::Http,
+            tls: true,
+            preserve_host: false,
+            follows: None,
+        };
+        let present = alias("present.localhost");
+        let missing = alias("missing.localhost");
+        for alias in [&present, &missing] {
+            registry
+                .aliases
+                .insert(alias.hostname.clone(), alias.clone());
+        }
+        let pid = std::process::id();
+        registry.preparing.insert(
+            Uuid::new_v4(),
+            crate::state::StartingRun {
+                hostname: "starting.localhost".into(),
+                lan: false,
+                tls: true,
+                cancelled: false,
+                supervisor: crate::state::WorkspaceSupervisor {
+                    pid,
+                    process_start_time_ticks: 0,
+                },
+            },
+        );
+        let model = serde_json::json!({"name":"app","services":{"web":{"ports":[{"target":8080}],"labels":{"re.neotamia.nook.route.http.port":"8080"}}}});
+        let mut endpoints = crate::compose_config::endpoints(&model, "app", None).unwrap();
+        endpoints.values_mut().next().unwrap().active = false;
+        registry.compose_projects.insert(
+            "app".into(),
+            crate::compose::Project::for_tests("app", endpoints),
+        );
+        let inspection = crate::caddy::ManagedInspection {
+            routes: vec![crate::caddy::ManagedObservation {
+                owner_id: present.id,
+                hostname: present.hostname.clone(),
+                tls: true,
+            }],
+            ..crate::caddy::ManagedInspection::default()
+        };
+        assert_eq!(
+            super::missing_hostnames(&super::installed_routes(&registry), &inspection),
+            ["missing.localhost"]
+        );
     }
 
     #[test]

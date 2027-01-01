@@ -15,8 +15,6 @@ use clap::{Args as ClapArgs, Subcommand};
 
 const DEFAULT_WAIT_SECONDS: u64 = 300;
 const RETRY_INTERVAL: Duration = Duration::from_secs(5);
-/// How long an unreachable Docker is waited for before giving up on it.
-const DOCKER_GRACE: Duration = Duration::from_secs(60);
 #[cfg(unix)]
 const SERVICE: &str = "nook-autostart.service";
 #[cfg(unix)]
@@ -68,12 +66,17 @@ pub(crate) fn execute(
         Action::Run { wait, detach } => {
             if detach {
                 let mut log = detach_to_log()?;
-                restore(
+                let result = restore(
                     global,
                     Duration::from_secs(wait),
                     &mut log.try_clone()?,
                     &mut log,
-                )
+                );
+                // The console is gone: the caller's report would be lost.
+                if let Err(error) = &result {
+                    let _ = writeln!(log, "error: {error}");
+                }
+                result
             } else {
                 restore(global, Duration::from_secs(wait), output, errors)
             }
@@ -85,15 +88,16 @@ pub(crate) fn execute(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pending {
     reason: String,
-    /// Only Docker is unreachable: it may never start, so this settles early.
-    docker: bool,
+    /// Waits on Docker or a container, which may never become ready: the run
+    /// still succeeds, with a warning, when the wait ends.
+    container: bool,
 }
 
 impl Pending {
     fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
-            docker: false,
+            container: false,
         }
     }
 }
@@ -122,18 +126,19 @@ fn attempt(global: &crate::config::GlobalConfig) -> crate::Result<(Vec<u8>, Opti
         return Ok((warnings, Some(Pending::new(error.to_string()))));
     }
     let registry = crate::state::Store::new(crate::state::state_path()?).load()?;
-    if let Some(pending) = pending_reason(&registry) {
-        return Ok((warnings, Some(pending)));
+    let pending = pending_reason(&registry);
+    if pending.as_ref().is_some_and(|pending| !pending.container) {
+        return Ok((warnings, pending));
     }
     // systemd ignores path events while this service runs: a Caddy reload
     // after the routes were written would otherwise go unnoticed.
-    let pending = match crate::cli::missing_routes(global) {
+    let missing = match crate::cli::missing_routes(global) {
         Ok(missing) => missing
             .first()
             .map(|hostname| Pending::new(format!("route {hostname} is missing in Caddy"))),
         Err(error) => Some(Pending::new(error.to_string())),
     };
-    Ok((warnings, pending))
+    Ok((warnings, missing.or(pending)))
 }
 
 /// Attempts until nothing is left waiting on Caddy or Docker, or the wait ends.
@@ -154,11 +159,11 @@ fn restore_with(
             return Ok(0);
         };
         let now = elapsed();
-        if pending.docker && now >= DOCKER_GRACE.min(wait) {
+        if pending.container && now >= wait {
             errors.write_all(&warnings)?;
             writeln!(
                 errors,
-                "warning: {}; its routes come back with the next reconciling command once Docker runs",
+                "warning: {}; its route comes back with the next reconciling command once it is ready",
                 pending.reason
             )?;
             writeln!(output, "Nook routes are restored, except Compose endpoints")?;
@@ -198,20 +203,26 @@ fn pending_reason(registry: &crate::state::Registry) -> Option<Pending> {
             endpoint.alias.hostname, endpoint.status
         )
     };
-    // A route write failed, or a container is still starting. `active` still
-    // holds its value from before Caddy lost the route.
-    if let Some(endpoint) = endpoints().find(|endpoint| match endpoint.status.as_str() {
-        "route-pending" | "removal-pending" => true,
-        "starting" => endpoint.desired,
-        _ => false,
+    // A route write failed. `active` still holds its value from before Caddy
+    // lost the route.
+    if let Some(endpoint) = endpoints().find(|endpoint| {
+        matches!(
+            endpoint.status.as_str(),
+            "route-pending" | "removal-pending"
+        )
     }) {
         return Some(Pending::new(describe(endpoint)));
     }
+    // Docker is unreachable, or a container is not ready yet.
     endpoints()
-        .find(|endpoint| endpoint.status == "unknown")
+        .find(|endpoint| match endpoint.status.as_str() {
+            "unknown" => true,
+            "starting" => endpoint.desired,
+            _ => false,
+        })
         .map(|endpoint| Pending {
             reason: describe(endpoint),
-            docker: true,
+            container: true,
         })
 }
 
@@ -229,12 +240,14 @@ fn executable() -> crate::Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
 
-fn run_checked(command: &mut Command) -> crate::Result<()> {
-    let output = command.output().map_err(|error| {
-        io::Error::new(
+/// Runs `command` once; `missing` explains what to do when it is not installed.
+fn run_checked(command: &mut Command, missing: Option<&str>) -> crate::Result<()> {
+    let output = command.output().map_err(|error| match missing {
+        Some(missing) if error.kind() == io::ErrorKind::NotFound => io::Error::other(missing),
+        _ => io::Error::new(
             error.kind(),
             format!("cannot run {:?}: {error}", command.get_program()),
-        )
+        ),
     })?;
     if output.status.success() {
         return Ok(());
@@ -405,15 +418,12 @@ fn admin_socket(global: &crate::config::GlobalConfig) -> Option<PathBuf> {
 
 #[cfg(unix)]
 fn systemctl(arguments: &[&str]) -> crate::Result<()> {
-    let mut command = Command::new("systemctl");
-    command.arg("--user").args(arguments);
-    match command.output() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::other(
+    run_checked(
+        Command::new("systemctl").arg("--user").args(arguments),
+        Some(
             "`nook autostart enable` needs systemd; without it, run `nook autostart run` from your session startup",
-        )
-        .into()),
-        _ => run_checked(&mut command),
-    }
+        ),
+    )
 }
 
 #[cfg(unix)]
@@ -443,6 +453,11 @@ fn enable(
         return Ok(());
     }
     std::fs::create_dir_all(&directory)?;
+    // Kept so a failed enable puts back a working earlier install.
+    let previous: Vec<_> = [SERVICE, PATH_UNIT]
+        .into_iter()
+        .map(|name| (name, std::fs::read(directory.join(name)).ok()))
+        .collect();
     for (name, contents) in &files {
         std::fs::write(directory.join(name), contents)?;
     }
@@ -464,10 +479,18 @@ fn enable(
         systemctl(&["start", "--no-block", SERVICE])
     })();
     if let Err(error) = activated {
-        // Leave nothing half-installed behind.
-        for (name, _) in &files {
-            let _ = systemctl(&["disable", name]);
-            let _ = remove_if_present(&directory.join(name));
+        // Leave nothing half-installed behind: put back what was there before.
+        for (name, contents) in &previous {
+            let path = directory.join(name);
+            match contents {
+                Some(contents) => {
+                    let _ = std::fs::write(&path, contents);
+                }
+                None => {
+                    let _ = systemctl(&["disable", "--now", name]);
+                    let _ = remove_if_present(&path);
+                }
+            }
         }
         let _ = systemctl(&["daemon-reload"]);
         return Err(error);
@@ -589,9 +612,12 @@ fn enable(
         writeln!(output, "{RUN_KEY}\\{RUN_VALUE} = {command}")?;
         return Ok(());
     }
-    run_checked(Command::new("reg").args([
-        "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &command, "/f",
-    ]))?;
+    run_checked(
+        Command::new("reg").args([
+            "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &command, "/f",
+        ]),
+        None,
+    )?;
     writeln!(output, "installed {RUN_KEY}\\{RUN_VALUE}")?;
     // Restore now as well, like the Linux hook, without holding this terminal.
     Command::new(executable()?)
@@ -615,7 +641,10 @@ fn disable(output: &mut impl Write) -> crate::Result<()> {
         writeln!(output, "autostart is not enabled")?;
         return Ok(());
     }
-    run_checked(Command::new("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]))?;
+    run_checked(
+        Command::new("reg").args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]),
+        None,
+    )?;
     writeln!(output, "removed {RUN_KEY}\\{RUN_VALUE}")?;
     Ok(())
 }
@@ -813,8 +842,9 @@ mod tests {
                 .reason
                 .contains("is starting")
         );
-        assert!(with_status("unknown", true, true).unwrap().docker);
-        assert!(!with_status("route-pending", true, true).unwrap().docker);
+        assert!(with_status("unknown", true, true).unwrap().container);
+        assert!(with_status("starting", false, true).unwrap().container);
+        assert!(!with_status("route-pending", true, true).unwrap().container);
         // An endpoint active before the reboot keeps `active` while Docker or
         // Caddy cannot be reached yet.
         for status in ["unknown", "route-pending"] {
@@ -884,21 +914,35 @@ mod tests {
     }
 
     #[test]
-    fn unreachable_docker_settles_after_its_grace_period() {
+    fn containers_that_never_get_ready_settle_when_the_wait_ends() {
         let docker = || {
             Some(Pending {
                 reason: "Compose endpoint web.localhost is unknown".into(),
-                docker: true,
+                container: true,
             })
         };
+        // Docker may start well after login: keep waiting for the whole wait.
         let (code, calls, output, errors) =
-            scripted(300, std::iter::repeat_with(docker).take(100).collect());
+            scripted(60, std::iter::repeat_with(docker).take(100).collect());
         assert_eq!(code, 0);
         assert_eq!(calls, 13, "every 5 s for 60 s");
         assert_eq!(
             output,
             "Nook routes are restored, except Compose endpoints\n"
         );
-        assert!(errors.contains("once Docker runs"), "{errors}");
+        assert!(errors.contains("once it is ready"), "{errors}");
+    }
+
+    #[test]
+    fn docker_becoming_ready_within_the_wait_restores_everything() {
+        let docker = Some(Pending {
+            reason: "Compose endpoint web.localhost is unknown".into(),
+            container: true,
+        });
+        let mut attempts = vec![docker; 20];
+        attempts.push(None);
+        let (code, calls, output, _) = scripted(300, attempts);
+        assert_eq!((code, calls), (0, 21));
+        assert_eq!(output, "Nook routes are restored\n");
     }
 }
