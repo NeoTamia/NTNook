@@ -20,10 +20,15 @@ nook autostart disable   # remove it
 `enable` again after moving the `nook` binary or changing `caddy_admin`.
 
 Nothing stays resident. The hook starts `nook autostart run`, which reconciles, then retries every
-5 seconds until Caddy answers and every Compose endpoint that is starting has its route back, for up
-to 5 minutes (`--wait <SECONDS>` changes it). It exits as soon as nothing is left waiting. A stopped
-container does not keep it waiting: its route comes back with the next Nook command once the
-container runs again.
+5 seconds until Caddy answers, every route is back in Caddy and every Compose endpoint that is
+starting has its route, for up to 5 minutes (`--wait <SECONDS>` changes it). It exits as soon as
+nothing is left waiting, and fails if the wait ends first.
+
+Two cases do not keep it waiting, and their routes come back with the next reconciling command:
+
+- a stopped container, once it runs again;
+- Compose endpoints while Docker is unreachable: after 60 seconds, the hook reports them and exits
+  successfully.
 
 ## Linux
 

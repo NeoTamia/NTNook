@@ -2313,6 +2313,50 @@ mod tests {
     }
 
     #[test]
+    fn forced_replacement_by_another_owner_keeps_the_position() {
+        let upstream = url::Url::parse("http://127.0.0.1:3000").unwrap();
+        let owners: Vec<_> = (0..3).map(|_| uuid::Uuid::new_v4()).collect();
+        let mut routes = Vec::new();
+        for (index, owner) in owners.iter().enumerate() {
+            let hostname = format!("app{index}.localhost");
+            let route = super::build_proxy_route(
+                &super::owner_route_id(*owner),
+                &hostname,
+                &upstream,
+                false,
+            );
+            super::update_owned_route(
+                &mut routes,
+                super::HTTPS_CONTAINER_ID,
+                *owner,
+                Some((hostname, route)),
+            )
+            .unwrap();
+        }
+        let new_owner = uuid::Uuid::new_v4();
+        let replacement = super::build_proxy_route(
+            &super::owner_route_id(new_owner),
+            "app1.localhost",
+            &upstream,
+            false,
+        );
+        super::update_owned_route(
+            &mut routes,
+            super::HTTPS_CONTAINER_ID,
+            new_owner,
+            Some(("app1.localhost".into(), replacement.clone())),
+        )
+        .unwrap();
+        let children = routes[0]
+            .pointer("/handle/0/routes")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(children.len(), 3);
+        assert_eq!(children[1], replacement);
+    }
+
+    #[test]
     fn owned_route_upsert_and_removal_are_idempotent() {
         let owner = uuid::Uuid::new_v4();
         let upstream = url::Url::parse("http://127.0.0.1:3000").unwrap();

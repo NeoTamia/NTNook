@@ -94,6 +94,17 @@ fn enable_print_watches_the_admin_socket_only_when_there_is_one() {
     assert!(tcp.contains("nook-autostart.service"), "{tcp}");
     assert!(!tcp.contains("nook-autostart.path"), "{tcp}");
 
+    // An Admin address the hook could never use is rejected before any unit is written.
+    let relative = nook(
+        &home,
+        &["--caddy-socket", "relative.sock", "autostart", "enable"],
+    );
+    assert!(!relative.status.success(), "{relative:?}");
+    assert!(
+        String::from_utf8_lossy(&relative.stderr).contains("must be absolute"),
+        "{relative:?}"
+    );
+
     // --print never installs anything, and nothing is there to remove.
     assert!(!units.exists());
     assert_eq!(

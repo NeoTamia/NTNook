@@ -3010,6 +3010,34 @@ fn drift_messages(
     messages
 }
 
+/// Hostnames the registry expects in Caddy that Caddy does not serve. Runs
+/// still being prepared and Compose endpoints without a route are not expected.
+pub(crate) fn missing_routes(global: &crate::config::GlobalConfig) -> crate::Result<Vec<String>> {
+    let registry = state_store()?.load()?;
+    let client = crate::caddy::Client::new(&global.caddy_admin)?;
+    let config = client.fetch_config()?;
+    let selection = available_servers(global, &config)?;
+    let inspection = crate::caddy::inspect_managed(&config, &selection)?;
+    let mut expected = expected_routes(&registry);
+    expected.retain(|(id, _, _)| !registry.preparing.contains_key(id));
+    for (_, endpoint) in crate::compose::observations(&registry).filter(|(_, e)| !e.active) {
+        expected.remove(&(
+            endpoint.alias.id,
+            endpoint.alias.hostname.clone(),
+            endpoint.alias.tls,
+        ));
+    }
+    let observed: BTreeSet<_> = inspection
+        .routes
+        .iter()
+        .map(|route| (route.owner_id, route.hostname.clone(), route.tls))
+        .collect();
+    Ok(expected
+        .difference(&observed)
+        .map(|(_, hostname, _)| hostname.clone())
+        .collect())
+}
+
 pub(crate) fn with_caddy_routes<T>(
     global: &crate::config::GlobalConfig,
     need_https: bool,
