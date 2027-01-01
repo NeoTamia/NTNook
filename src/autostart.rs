@@ -189,7 +189,7 @@ fn restore_with(
 /// the Compose endpoint it belongs to: that one waits like its container.
 fn missing_pending(registry: &crate::state::Registry, missing: &[String]) -> Option<Pending> {
     let unobserved: std::collections::BTreeSet<&str> = crate::compose::observations(registry)
-        .filter(|(_, endpoint)| endpoint.status == "unknown")
+        .filter(|(_, endpoint)| endpoint.active && endpoint.status == "unknown")
         .map(|(_, endpoint)| endpoint.alias.hostname.as_str())
         .collect();
     let mut container = None;
@@ -480,19 +480,6 @@ fn enable(
     for (name, contents) in &files {
         std::fs::write(directory.join(name), contents)?;
     }
-    // A TCP Admin API has nothing to watch: a watcher left by an earlier
-    // socket configuration is dropped, and put back as it was on failure.
-    let mut stopped_watcher = None;
-    if files.len() == 1 {
-        if directory.join(PATH_UNIT).exists() {
-            stopped_watcher = Some((
-                unit_state("is-enabled", PATH_UNIT).as_deref() == Some("enabled"),
-                unit_state("is-active", PATH_UNIT).as_deref() == Some("active"),
-            ));
-        }
-        let _ = systemctl(&["disable", "--now", PATH_UNIT]);
-        remove_if_present(&directory.join(PATH_UNIT))?;
-    }
     let activated = (|| -> crate::Result<()> {
         systemctl(&["daemon-reload"])?;
         let mut arguments = vec!["enable"];
@@ -519,15 +506,14 @@ fn enable(
             }
         }
         let _ = systemctl(&["daemon-reload"]);
-        if let Some((enabled, active)) = stopped_watcher {
-            if enabled {
-                let _ = systemctl(&["enable", PATH_UNIT]);
-            }
-            if active {
-                let _ = systemctl(&["start", PATH_UNIT]);
-            }
-        }
         return Err(error);
+    }
+    if files.len() == 1 && directory.join(PATH_UNIT).exists() {
+        // A TCP Admin API has nothing to watch: drop a watcher left by an
+        // earlier socket configuration, once the new install works.
+        let _ = systemctl(&["disable", "--now", PATH_UNIT]);
+        remove_if_present(&directory.join(PATH_UNIT))?;
+        systemctl(&["daemon-reload"])?;
     }
     for (name, _) in &files {
         writeln!(output, "installed {}", directory.join(name).display())?;

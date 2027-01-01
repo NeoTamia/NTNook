@@ -691,7 +691,7 @@ fn workspace_urls_exist_before_any_application_spawns() {
             .spawn()
             .unwrap(),
     );
-    until(|| root.join("web/app-env.json").exists());
+    until(|| root.join("web/app-env.json").exists() && root.join("api/app-env.json").exists());
     let web: Value =
         serde_json::from_slice(&fs::read(root.join("web/app-env.json")).unwrap()).unwrap();
     let api: Value =
