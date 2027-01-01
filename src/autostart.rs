@@ -480,10 +480,10 @@ fn enable(
         .into_iter()
         .map(|name| (name, std::fs::read(directory.join(name)).ok()))
         .collect();
-    for (name, contents) in &files {
-        std::fs::write(directory.join(name), contents)?;
-    }
     let activated = (|| -> crate::Result<()> {
+        for (name, contents) in &files {
+            std::fs::write(directory.join(name), contents)?;
+        }
         systemctl(&["daemon-reload"])?;
         let mut arguments = vec!["enable"];
         arguments.extend(files.iter().map(|(name, _)| *name));
@@ -491,8 +491,9 @@ fn enable(
         if files.len() > 1 {
             systemctl(&["restart", PATH_UNIT])?;
         }
-        // Restore now as well, which also proves the unit works.
-        systemctl(&["start", "--no-block", SERVICE])
+        // Restore now as well, which also proves the unit works. A run still
+        // retrying with the earlier settings is replaced.
+        systemctl(&["restart", "--no-block", SERVICE])
     })();
     if let Err(error) = activated {
         // Leave nothing half-installed behind: put back what was there before.
