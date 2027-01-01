@@ -149,16 +149,21 @@ fn restore_with(
     errors: &mut impl Write,
 ) -> crate::Result<i32> {
     let mut reported = None;
+    // Each attempt reconciles again: print a warning once, when it first shows.
+    let mut written = std::collections::HashSet::new();
     loop {
         let (warnings, pending) = attempt()?;
+        for line in warnings.split_inclusive(|byte| *byte == b'\n') {
+            if written.insert(line.to_vec()) {
+                errors.write_all(line)?;
+            }
+        }
         let Some(pending) = pending else {
-            errors.write_all(&warnings)?;
             writeln!(output, "Nook routes are restored")?;
             return Ok(0);
         };
         let now = elapsed();
         if pending.container && now >= wait {
-            errors.write_all(&warnings)?;
             writeln!(
                 errors,
                 "warning: {}; its route comes back with the next reconciling command once it is ready",
@@ -168,7 +173,6 @@ fn restore_with(
             return Ok(0);
         }
         if now >= wait {
-            errors.write_all(&warnings)?;
             writeln!(
                 errors,
                 "error: Nook routes are not fully restored after {}s: {}",
@@ -958,6 +962,37 @@ mod tests {
         assert_eq!(output, "Nook routes are restored\n");
         // A reason is reported once, not on every attempt.
         assert_eq!(errors, "waiting: Caddy is down\n");
+    }
+
+    #[test]
+    fn warnings_of_every_attempt_are_printed_once() {
+        let mut attempts = vec![
+            ("warning: removed run api\nwarning: Docker is down\n", true),
+            ("warning: Docker is down\n", true),
+            ("", false),
+        ]
+        .into_iter();
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        let code = restore_with(
+            Duration::from_secs(300),
+            || {
+                let (warnings, pending) = attempts.next().unwrap();
+                Ok((
+                    warnings.as_bytes().to_vec(),
+                    pending.then(|| Pending::new("Caddy is down")),
+                ))
+            },
+            || Duration::ZERO,
+            |_| {},
+            &mut output,
+            &mut errors,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8(errors).unwrap(),
+            "warning: removed run api\nwarning: Docker is down\nwaiting: Caddy is down\n"
+        );
     }
 
     #[test]
