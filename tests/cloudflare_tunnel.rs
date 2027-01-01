@@ -47,7 +47,7 @@ pathlib.Path(args[args.index('--pidfile')+1]).write_text(str(0 if mode=='wrong-p
 server.serve_forever()
 "#;
 const APP: &str = r#"import http.server,json,os,pathlib
-pathlib.Path('app-env.json').write_text(json.dumps(dict(os.environ)))
+pathlib.Path('app-env.json.tmp').write_text(json.dumps(dict(os.environ)));os.replace('app-env.json.tmp','app-env.json')
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   self.send_response(200);self.end_headers();self.wfile.write(json.dumps(dict(self.headers)).encode())
