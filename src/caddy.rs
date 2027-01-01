@@ -1076,8 +1076,10 @@ fn mutate_with_retry(
     ];
     for attempt in 0..=DELAYS.len() {
         let (etag, current) = read()?;
-        let updated = transform(current)?;
-        if write(&etag, &updated)? == WriteOutcome::Applied {
+        let updated = transform(current.clone())?;
+        // An identical write would still reach Caddy; skipping it keeps
+        // reconciliation from reloading Caddy when nothing changed.
+        if updated == current || write(&etag, &updated)? == WriteOutcome::Applied {
             return Ok(());
         }
         if let Some(delay) = DELAYS.get(attempt) {
@@ -1331,10 +1333,21 @@ pub(crate) fn build_container<'a>(
 }
 
 pub(crate) fn place_container(server_routes: &mut Vec<Value>, id: &str, container: Option<Value>) {
+    let existing = server_routes
+        .iter()
+        .position(|route| route.get("@id").and_then(Value::as_str) == Some(id));
     server_routes.retain(|route| route.get("@id").and_then(Value::as_str) != Some(id));
     let Some(container) = container else {
         return;
     };
+    // Keep a reachable container where it was, so an unchanged update leaves
+    // the server's routes identical.
+    if let Some(index) = existing
+        && !server_routes[..index].iter().any(is_catch_all)
+    {
+        server_routes.insert(index, container);
+        return;
+    }
     let insertion = server_routes
         .iter()
         .position(is_catch_all)
@@ -1441,6 +1454,8 @@ pub(crate) fn update_owned_route(
     let no_tls = container_id != HTTPS_CONTAINER_ID;
     let replacement_hostname = replacement.as_ref().map(|(hostname, _)| hostname.as_str());
     let mut managed = Vec::new();
+    // A replaced route keeps its place so an unchanged upsert is a no-op.
+    let mut replaced_at = None;
     if let Some(container) = server_routes
         .iter()
         .find(|route| route.get("@id").and_then(Value::as_str) == Some(container_id))
@@ -1456,6 +1471,7 @@ pub(crate) fn update_owned_route(
                 .ok_or(Error::InvalidOwnedRoute)?;
             let existing_owner = parse_owner_route_id(id).ok_or(Error::InvalidOwnedRoute)?;
             if existing_owner == owner_id {
+                replaced_at.get_or_insert(managed.len());
                 continue;
             }
             let hostname = route
@@ -1464,6 +1480,7 @@ pub(crate) fn update_owned_route(
                 .ok_or(Error::InvalidOwnedRoute)?
                 .to_owned();
             if replacement_hostname == Some(hostname.as_str()) {
+                replaced_at.get_or_insert(managed.len());
                 continue;
             }
             managed.push(ManagedRoute {
@@ -1474,11 +1491,14 @@ pub(crate) fn update_owned_route(
         }
     }
     if let Some((hostname, route)) = replacement {
-        managed.push(ManagedRoute {
-            hostname,
-            no_tls,
-            route,
-        });
+        managed.insert(
+            replaced_at.unwrap_or(managed.len()),
+            ManagedRoute {
+                hostname,
+                no_tls,
+                route,
+            },
+        );
     }
     let container = build_container(container_id, managed.iter());
     place_container(server_routes, container_id, container);
@@ -2124,7 +2144,10 @@ mod tests {
         let result = super::mutate_with_retry(
             || Ok(("etag".into(), Vec::new())),
             |_, _| Ok(super::WriteOutcome::PreconditionFailed),
-            Ok,
+            |mut routes| {
+                routes.push(json!({"@id": super::HTTPS_CONTAINER_ID}));
+                Ok(routes)
+            },
             |delay| delays.push(delay),
         );
         assert_eq!(result, Err(Error::ConcurrentMutation));
@@ -2197,6 +2220,95 @@ mod tests {
                 true,
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn unchanged_mutation_is_not_written() {
+        let writes = std::cell::Cell::new(0);
+        super::mutate_with_retry(
+            || {
+                Ok((
+                    "etag".into(),
+                    vec![json!({"@id": super::HTTPS_CONTAINER_ID})],
+                ))
+            },
+            |_, _| {
+                writes.set(writes.get() + 1);
+                Ok(super::WriteOutcome::Applied)
+            },
+            Ok,
+            |_| panic!("an unchanged mutation must not retry"),
+        )
+        .unwrap();
+        assert_eq!(writes.get(), 0);
+    }
+
+    #[test]
+    fn upserting_an_existing_route_keeps_server_routes_identical() {
+        let upstream = url::Url::parse("http://127.0.0.1:3000").unwrap();
+        let owners: Vec<_> = (0..3).map(|_| uuid::Uuid::new_v4()).collect();
+        let route = |owner: uuid::Uuid, hostname: &str| {
+            super::build_proxy_route(&super::owner_route_id(owner), hostname, &upstream, false)
+        };
+        let site = json!({"match": [{"host": ["site.localhost"]}], "handle": []});
+        let catch_all = json!({"handle": [{"handler": "static_response"}]});
+        let mut routes = vec![site.clone(), catch_all.clone()];
+        for (index, owner) in owners.iter().enumerate() {
+            let hostname = format!("app{index}.localhost");
+            super::update_owned_route(
+                &mut routes,
+                super::HTTPS_CONTAINER_ID,
+                *owner,
+                Some((hostname.clone(), route(*owner, &hostname))),
+            )
+            .unwrap();
+        }
+        // A container placed before the site stays there on every update.
+        let container = routes.remove(1);
+        routes.insert(0, container);
+        let before = routes.clone();
+        for (index, owner) in owners.iter().enumerate() {
+            let hostname = format!("app{index}.localhost");
+            super::update_owned_route(
+                &mut routes,
+                super::HTTPS_CONTAINER_ID,
+                *owner,
+                Some((hostname.clone(), route(*owner, &hostname))),
+            )
+            .unwrap();
+        }
+        assert_eq!(routes, before);
+
+        let changed = super::build_proxy_route(
+            &super::owner_route_id(owners[0]),
+            "app0.localhost",
+            &url::Url::parse("http://127.0.0.1:4000").unwrap(),
+            false,
+        );
+        super::update_owned_route(
+            &mut routes,
+            super::HTTPS_CONTAINER_ID,
+            owners[0],
+            Some(("app0.localhost".into(), changed.clone())),
+        )
+        .unwrap();
+        assert_eq!(routes[0].pointer("/handle/0/routes/0"), Some(&changed));
+        assert_eq!(routes[1..], [site, catch_all]);
+    }
+
+    #[test]
+    fn container_behind_a_catch_all_moves_before_it() {
+        let catch_all = json!({"handle": [{"handler": "static_response"}]});
+        let mut routes = vec![catch_all.clone(), json!({"@id": super::HTTPS_CONTAINER_ID})];
+        super::place_container(
+            &mut routes,
+            super::HTTPS_CONTAINER_ID,
+            Some(json!({"@id": super::HTTPS_CONTAINER_ID, "v": 2})),
+        );
+        assert_eq!(
+            routes,
+            [json!({"@id": super::HTTPS_CONTAINER_ID, "v": 2}), catch_all]
         );
     }
 

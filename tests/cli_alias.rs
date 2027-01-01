@@ -46,7 +46,7 @@ fn alias_shortcuts_persist_list_and_remove_idempotently() {
 
     let routes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let server_routes = Arc::clone(&routes);
-    let server = thread::spawn(move || serve_caddy(listener, server_routes, 26));
+    let server = thread::spawn(move || serve_caddy(listener, server_routes, 21));
 
     let set = nook(&config_home, &state_home, &["alias", "api", "3000"]);
     assert_success(&set);
@@ -281,7 +281,7 @@ fn stop_command_targets_the_current_managed_process_group() {
     write_global_config(&config_home, listener.local_addr().unwrap());
     let routes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let server_routes = Arc::clone(&routes);
-    let server = thread::spawn(move || serve_caddy(listener, server_routes, 10));
+    let server = thread::spawn(move || serve_caddy(listener, server_routes, 9));
     let mut running = Command::new(env!("CARGO_BIN_EXE_nook"))
         .env("NOOK_DISABLE_UPDATE_CHECK", "1")
         .args(["run", "--name", "sleeper", "--", "/bin/sleep", "10"])
@@ -387,7 +387,7 @@ fn force_stop_kills_a_group_that_ignores_sigterm() {
     write_global_config(&config_home, listener.local_addr().unwrap());
     let routes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let server_routes = Arc::clone(&routes);
-    let server = thread::spawn(move || serve_caddy(listener, server_routes, 10));
+    let server = thread::spawn(move || serve_caddy(listener, server_routes, 9));
     let script = "import os,signal,socket,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',int(os.environ['PORT'])));s.listen();time.sleep(10)";
     let mut running = Command::new(env!("CARGO_BIN_EXE_nook"))
         .env("NOOK_DISABLE_UPDATE_CHECK", "1")
@@ -557,7 +557,7 @@ fn concurrent_clis_create_and_remove_aliases_without_lost_updates() {
     write_global_config(&config_home, listener.local_addr().unwrap());
     let routes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let server_routes = Arc::clone(&routes);
-    let server = thread::spawn(move || serve_caddy(listener, server_routes, 31));
+    let server = thread::spawn(move || serve_caddy(listener, server_routes, 25));
     let create: Vec<_> = [("one", "3001"), ("two", "3002")]
         .into_iter()
         .map(|(name, port)| {
