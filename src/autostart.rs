@@ -96,7 +96,8 @@ struct Pending {
 /// Ordered from least to most worth waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
-    /// No attempt can fix it: the run fails without waiting.
+    /// No attempt can fix it: the run fails once nothing else is left to wait
+    /// for.
     Blocked,
     /// Waits on Docker or a container, which may never become ready: the run
     /// still succeeds, with a warning, when the wait ends.
@@ -135,38 +136,30 @@ fn restore(
     )
 }
 
-/// One reconciliation, then what is still left to wait for.
-fn attempt(global: &crate::config::GlobalConfig) -> crate::Result<(Vec<u8>, Option<Pending>)> {
+/// One reconciliation, then everything still left.
+fn attempt(global: &crate::config::GlobalConfig) -> crate::Result<(Vec<u8>, Vec<Pending>)> {
     let mut warnings = Vec::new();
     if let Err(error) = crate::cli::reconcile_before_command(global, &mut warnings) {
-        return Ok((warnings, Some(Pending::new(error.to_string()))));
+        return Ok((warnings, vec![Pending::new(error.to_string())]));
     }
     let registry = crate::state::Store::new(crate::state::state_path()?).load()?;
-    let pending = pending_reason(&registry);
-    if pending
-        .as_ref()
-        .is_some_and(|pending| pending.kind == Kind::Caddy)
-    {
-        return Ok((warnings, pending));
+    let mut left = pending_reason(&registry);
+    if left.iter().any(|pending| pending.kind == Kind::Caddy) {
+        return Ok((warnings, left));
     }
     // systemd ignores path events while this service runs: a Caddy reload
     // after the routes were written would otherwise go unnoticed.
-    let missing = match crate::cli::missing_routes(global) {
-        Ok(missing) => missing_pending(&registry, &missing),
-        Err(error) => Some(Pending::new(error.to_string())),
-    };
-    // Report what is most worth waiting for.
-    let left = [missing, pending]
-        .into_iter()
-        .flatten()
-        .reduce(|left, other| if other.kind > left.kind { other } else { left });
+    match crate::cli::missing_routes(global) {
+        Ok(missing) => left.extend(missing_pending(&registry, &missing)),
+        Err(error) => left.push(Pending::new(error.to_string())),
+    }
     Ok((warnings, left))
 }
 
 /// Attempts until nothing is left waiting on Caddy or Docker, or the wait ends.
 fn restore_with(
     wait: Duration,
-    mut attempt: impl FnMut() -> crate::Result<(Vec<u8>, Option<Pending>)>,
+    mut attempt: impl FnMut() -> crate::Result<(Vec<u8>, Vec<Pending>)>,
     elapsed: impl Fn() -> Duration,
     mut sleep: impl FnMut(Duration),
     output: &mut impl Write,
@@ -176,35 +169,49 @@ fn restore_with(
     // Each attempt reconciles again: print a warning once, when it first shows.
     let mut written = std::collections::HashSet::new();
     loop {
-        let (warnings, pending) = attempt()?;
+        let (warnings, left) = attempt()?;
         for line in warnings.split_inclusive(|byte| *byte == b'\n') {
             if written.insert(line.to_vec()) {
                 errors.write_all(line)?;
             }
         }
-        let Some(pending) = pending else {
-            writeln!(output, "Nook routes are restored")?;
-            return Ok(0);
-        };
+        // Keep waiting on what could still change, the first of the most worth
+        // waiting for; what cannot change fails the run at the end.
+        let blocked = left.iter().find(|pending| pending.kind == Kind::Blocked);
+        let waiting = left
+            .iter()
+            .filter(|pending| pending.kind != Kind::Blocked)
+            .fold(None::<&Pending>, |best, pending| match best {
+                Some(best) if best.kind >= pending.kind => Some(best),
+                _ => Some(pending),
+            });
         let now = elapsed();
-        if pending.kind == Kind::Blocked {
-            writeln!(
-                errors,
-                "error: Nook routes are not fully restored: {}",
-                pending.reason
-            )?;
-            return Ok(1);
+        let Some(pending) = waiting.filter(|_| now < wait) else {
+            return settle(waiting, blocked, wait, output, errors);
+        };
+        if reported.as_ref() != Some(&pending.reason) {
+            writeln!(errors, "waiting: {}", pending.reason)?;
+            reported = Some(pending.reason.clone());
         }
-        if pending.kind == Kind::Container && now >= wait {
-            writeln!(
-                errors,
-                "warning: {}; its route comes back with the next reconciling command once it is ready",
-                pending.reason
-            )?;
-            writeln!(output, "Nook routes are restored, except Compose endpoints")?;
-            return Ok(0);
-        }
-        if now >= wait {
+        sleep(RETRY_INTERVAL.min(wait - now));
+    }
+}
+
+/// The outcome once nothing is worth waiting for, or the wait ended.
+fn settle(
+    waiting: Option<&Pending>,
+    blocked: Option<&Pending>,
+    wait: Duration,
+    output: &mut impl Write,
+    errors: &mut impl Write,
+) -> crate::Result<i32> {
+    match waiting {
+        Some(pending) if pending.kind == Kind::Container => writeln!(
+            errors,
+            "warning: {}; its route comes back with the next reconciling command once it is ready",
+            pending.reason
+        )?,
+        Some(pending) => {
             writeln!(
                 errors,
                 "error: Nook routes are not fully restored after {}s: {}",
@@ -213,17 +220,27 @@ fn restore_with(
             )?;
             return Ok(1);
         }
-        if reported.as_ref() != Some(&pending.reason) {
-            writeln!(errors, "waiting: {}", pending.reason)?;
-            reported = Some(pending.reason);
-        }
-        sleep(RETRY_INTERVAL.min(wait - now));
+        None => {}
     }
+    if let Some(blocked) = blocked {
+        writeln!(
+            errors,
+            "error: Nook routes are not fully restored: {}",
+            blocked.reason
+        )?;
+        return Ok(1);
+    }
+    if waiting.is_some() {
+        writeln!(output, "Nook routes are restored, except Compose endpoints")?;
+    } else {
+        writeln!(output, "Nook routes are restored")?;
+    }
+    Ok(0)
 }
 
 /// A missing route is a Caddy problem, unless its Compose endpoint could not be
-/// observed: that one waits like its container, or not at all when the Docker
-/// engine changed.
+/// observed: that one waits like its container. One whose Docker engine changed
+/// is already reported by `pending_reason`.
 fn missing_pending(registry: &crate::state::Registry, missing: &[String]) -> Option<Pending> {
     let endpoints: std::collections::BTreeMap<&str, &str> = crate::compose::observations(registry)
         .filter(|(_, endpoint)| endpoint.active)
@@ -231,25 +248,28 @@ fn missing_pending(registry: &crate::state::Registry, missing: &[String]) -> Opt
         .collect();
     missing
         .iter()
-        .map(|hostname| {
+        .filter_map(|hostname| {
             let kind = match endpoints.get(hostname.as_str()) {
                 Some(&"unknown") => Kind::Container,
-                Some(&ENGINE_CHANGED) => Kind::Blocked,
+                Some(&ENGINE_CHANGED) => return None,
                 _ => Kind::Caddy,
             };
-            Pending::of(kind, format!("route {hostname} is missing in Caddy"))
+            Some(Pending::of(
+                kind,
+                format!("route {hostname} is missing in Caddy"),
+            ))
         })
         .reduce(|left, other| if other.kind > left.kind { other } else { left })
 }
 
-/// What a later attempt could still change. A stopped container is settled: its
-/// route comes back with the next reconciling command once it runs again.
-fn pending_reason(registry: &crate::state::Registry) -> Option<Pending> {
+/// What the registry still expects. A stopped container is settled: its route
+/// comes back with the next reconciling command once it runs again.
+fn pending_reason(registry: &crate::state::Registry) -> Vec<Pending> {
     if let Some(operation) = registry.pending_operations.first() {
-        return Some(Pending::new(format!(
+        return vec![Pending::new(format!(
             "recovery operation {} is pending",
             operation.id
-        )));
+        ))];
     }
     let endpoints = || crate::compose::observations(registry).map(|(_, endpoint)| endpoint);
     let describe = |endpoint: &crate::compose_config::Endpoint| {
@@ -266,18 +286,18 @@ fn pending_reason(registry: &crate::state::Registry) -> Option<Pending> {
             "route-pending" | "removal-pending"
         )
     }) {
-        return Some(Pending::new(describe(endpoint)));
+        return vec![Pending::new(describe(endpoint))];
     }
     // Docker is unreachable, or a container is not ready yet.
-    if let Some(endpoint) = endpoints().find(|endpoint| match endpoint.status.as_str() {
-        "unknown" | "starting" => endpoint.desired,
-        _ => false,
-    }) {
-        return Some(Pending::of(Kind::Container, describe(endpoint)));
-    }
+    let container = endpoints()
+        .find(|endpoint| match endpoint.status.as_str() {
+            "unknown" | "starting" => endpoint.desired,
+            _ => false,
+        })
+        .map(|endpoint| Pending::of(Kind::Container, describe(endpoint)));
     // Nook keeps ownership until the original engine is back, and never
     // restores these routes on another engine.
-    endpoints()
+    let blocked = endpoints()
         .find(|endpoint| endpoint.desired && endpoint.status == ENGINE_CHANGED)
         .map(|endpoint| {
             Pending::of(
@@ -287,7 +307,8 @@ fn pending_reason(registry: &crate::state::Registry) -> Option<Pending> {
                     endpoint.alias.hostname
                 ),
             )
-        })
+        });
+    container.into_iter().chain(blocked).collect()
 }
 
 /// The command the hook runs, with the same Caddy override as this one.
@@ -923,16 +944,14 @@ mod tests {
             "app".into(),
             crate::compose::Project::for_tests("app", routes),
         );
-        assert_eq!(
-            missing_pending(&registry, &[hostname]).unwrap().kind,
-            Kind::Blocked
-        );
+        // `pending_reason` reports it, once.
+        assert_eq!(missing_pending(&registry, &[hostname]), None);
     }
 
     #[test]
     fn stopped_compose_endpoints_do_not_keep_the_hook_waiting() {
         let mut registry = crate::state::Registry::default();
-        assert_eq!(pending_reason(&registry), None);
+        assert!(pending_reason(&registry).is_empty());
         let model = serde_json::json!({"name":"app","services":{"web":{"ports":[{"target":8080}],"labels":{"re.neotamia.nook.route.http.port":"8080"}}}});
         let mut routes = crate::compose_config::endpoints(&model, "app", None).unwrap();
         let endpoint = routes.values_mut().next().unwrap();
@@ -940,7 +959,7 @@ mod tests {
         endpoint.status = "stopped".into();
         let project = crate::compose::Project::for_tests("app", routes.clone());
         registry.compose_projects.insert("app".into(), project);
-        assert_eq!(pending_reason(&registry), None);
+        assert!(pending_reason(&registry).is_empty());
 
         let with_status = |status: &str, active: bool, desired: bool| {
             let mut routes = routes.clone();
@@ -953,7 +972,9 @@ mod tests {
                 "app".into(),
                 crate::compose::Project::for_tests("app", routes),
             );
-            pending_reason(&registry)
+            let mut left = pending_reason(&registry);
+            assert!(left.len() <= 1, "{left:?}");
+            left.pop()
         };
         assert!(
             with_status("starting", false, true)
@@ -1004,7 +1025,9 @@ mod tests {
                     Vec::new(),
                     attempts
                         .next()
-                        .unwrap_or_else(|| Some(Pending::new("still"))),
+                        .unwrap_or_else(|| Some(Pending::new("still")))
+                        .into_iter()
+                        .collect(),
                 ))
             },
             || clock.get(),
@@ -1052,7 +1075,10 @@ mod tests {
                 let (warnings, pending) = attempts.next().unwrap();
                 Ok((
                     warnings.as_bytes().to_vec(),
-                    pending.then(|| Pending::new("Caddy is down")),
+                    pending
+                        .then(|| Pending::new("Caddy is down"))
+                        .into_iter()
+                        .collect(),
                 ))
             },
             || Duration::ZERO,
@@ -1110,6 +1136,43 @@ mod tests {
         assert_eq!(
             errors,
             "error: Nook routes are not fully restored: engine changed\n"
+        );
+    }
+
+    #[test]
+    fn a_blocked_project_fails_the_run_after_waiting_on_the_others() {
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut calls = 0;
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        let code = restore_with(
+            Duration::from_secs(20),
+            || {
+                calls += 1;
+                Ok((
+                    Vec::new(),
+                    vec![
+                        Pending::of(Kind::Container, "Compose endpoint web.localhost is unknown"),
+                        Pending::of(Kind::Blocked, "engine changed"),
+                    ],
+                ))
+            },
+            || clock.get(),
+            |delay| clock.set(clock.get() + delay),
+            &mut output,
+            &mut errors,
+        )
+        .unwrap();
+        // A container wait neither hides the blocked project nor ends early.
+        assert_eq!((code, calls), (1, 5));
+        assert_eq!(String::from_utf8(output).unwrap(), "");
+        let errors = String::from_utf8(errors).unwrap();
+        assert!(
+            errors.contains("web.localhost is unknown; its route comes back"),
+            "{errors}"
+        );
+        assert!(
+            errors.ends_with("error: Nook routes are not fully restored: engine changed\n"),
+            "{errors}"
         );
     }
 
