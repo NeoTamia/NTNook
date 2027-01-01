@@ -1334,18 +1334,31 @@ fn failed_forced_spawn_preserves_displaced_owners() {
         let marker = world.root.join("child.json");
         let release = world.root.join("release");
         let mut previous = if previous_is_run {
-            let child = world
+            let mut child = world
                 .nook_command(&["run", "--tailscale", "--name", "api", "--"])
                 .args(world.child_arguments(&marker, 0, Some(&release)))
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap();
-            wait_for(Duration::from_secs(10), || {
-                world.registry_value()["leases"]
-                    .as_object()
-                    .is_some_and(|leases| leases.values().any(|lease| lease["state"] == "ready"))
-            });
+            // Windows runners can be slow to start a run: wait longer, and say
+            // why when it never gets ready.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !world.registry_value()["leases"]
+                .as_object()
+                .is_some_and(|leases| leases.values().any(|lease| lease["state"] == "ready"))
+            {
+                if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let output = child.wait_with_output().unwrap();
+                    panic!(
+                        "the first run never became ready: {}\nleases: {}",
+                        describe(&output),
+                        world.registry_value()["leases"]
+                    );
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
             Some(child)
         } else {
             let alias = world.nook(&["alias", "api", "3000", "--tailscale"]);

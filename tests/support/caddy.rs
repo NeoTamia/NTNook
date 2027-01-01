@@ -198,7 +198,32 @@ impl CaddyHarness {
             thread::sleep(Duration::from_millis(25));
         }
         let log = fs::read_to_string(self.root.join("stderr.log")).unwrap_or_default();
-        panic!("isolated Caddy did not start:\n{log}");
+        let mut listeners = String::new();
+        if log.contains("address already in use") {
+            // Name what holds the port. Without root, `ss` hides the process of
+            // another user's socket, so try passwordless sudo first (CI runners).
+            let ports = format!(
+                "( sport = :{} or sport = :{} )",
+                self.http_port, self.https_port
+            );
+            let sudo = Command::new("sudo")
+                .args(["-n", "ss", "-ltnpH"])
+                .arg(&ports)
+                .output();
+            let output = match sudo {
+                Ok(output) if output.status.success() => Ok(output),
+                _ => Command::new("ss").args(["-ltnpH"]).arg(&ports).output(),
+            };
+            if let Ok(output) = output {
+                listeners = format!(
+                    "\nlisteners on ports {} and {}:\n{}",
+                    self.http_port,
+                    self.https_port,
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+        }
+        panic!("isolated Caddy did not start:\n{log}{listeners}");
     }
 }
 
