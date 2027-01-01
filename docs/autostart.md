@@ -1,0 +1,69 @@
+# Restoring routes after a reboot
+
+Nook adds its routes to Caddy through the Admin API, and Caddy keeps those changes in memory. When
+Caddy starts again from its Caddyfile (after a reboot, `systemctl restart caddy` or
+`systemctl reload caddy`), every Nook route is gone: aliases, Compose endpoints and runs answer with
+an error until the next Nook command reconciles them.
+
+Nook's state still holds every route. Any command that reconciles (`nook list`, `nook status`,
+`nook prune`) puts them back. `nook autostart` runs that reconciliation for you:
+
+```sh
+nook autostart enable    # install the login hook and restore now
+nook autostart status    # show what is installed
+nook autostart disable   # remove it
+```
+
+`nook autostart enable --print` shows what would be installed without changing anything. Run
+`enable` again after moving the `nook` binary or changing `caddy_admin`.
+
+Nothing stays resident. The hook starts `nook autostart run`, which reconciles, then retries every
+5 seconds until Caddy answers and every Compose endpoint that is starting has its route back, for up
+to 5 minutes (`--wait <SECONDS>` changes it). It exits as soon as nothing is left waiting. A stopped
+container does not keep it waiting: its route comes back with the next Nook command once the
+container runs again.
+
+## Linux
+
+`enable` writes systemd user units to `~/.config/systemd/user` (or `$XDG_CONFIG_HOME/systemd/user`)
+and enables them:
+
+| Unit | Role |
+| --- | --- |
+| `nook-autostart.service` | Runs `nook autostart run` when your user session starts. |
+| `nook-autostart.path` | With a Unix Admin socket only: runs the service again when Caddy recreates the socket, which it does on every restart or reload. |
+
+With a TCP Admin API, only the login hook is installed: run `nook prune` after restarting Caddy.
+
+Logs are in the journal:
+
+```sh
+journalctl --user -u nook-autostart.service
+```
+
+The user manager starts at login. To restore routes at boot without logging in, enable lingering:
+
+```sh
+loginctl enable-linger "$USER"
+```
+
+The service inherits the user manager's environment, not your shell's. `enable` copies
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `DOCKER_HOST` and `DOCKER_CONTEXT` when they are set. If
+`docker` is not on the manager's `PATH` (check with `systemctl --user show-environment`), add it
+through `~/.config/environment.d/`.
+
+Without systemd, call `nook autostart run` from your session startup instead.
+
+## Windows
+
+`enable` adds a `Nook` value to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; no elevation is
+needed. At login, a console window flashes while Nook detaches, and the output of the last run goes
+to `autostart.log` next to the state file (`%LOCALAPPDATA%\Nook\autostart.log`).
+
+Windows has no equivalent of the socket watcher: run `nook prune` after restarting Caddy.
+
+## Without the hook
+
+Caddy can also reload its last configuration itself with `caddy run --resume`. It then ignores the
+Caddyfile for as long as the autosave exists, and routes to Compose containers whose published port
+changed stay stale, so the hook is the recommended way.

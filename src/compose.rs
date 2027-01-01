@@ -107,6 +107,23 @@ pub(crate) struct Project {
     services: BTreeSet<String>,
 }
 
+#[cfg(test)]
+impl Project {
+    pub(crate) fn for_tests(name: &str, routes: BTreeMap<String, Endpoint>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            identity: "identity".into(),
+            root: "/project".into(),
+            name: name.into(),
+            namespace: name.into(),
+            host: "unix:///docker.sock".into(),
+            engine: "engine".into(),
+            services: routes.values().map(|e| e.service.clone()).collect(),
+            routes,
+        }
+    }
+}
+
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }

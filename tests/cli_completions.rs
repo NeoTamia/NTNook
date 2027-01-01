@@ -318,7 +318,7 @@ fn bash_completion_proposes_dynamic_names_for_stop_and_alias_remove() {
             "5",
             "docs\n",
         ),
-        ("nook a", "1", "alias\napi\n"),
+        ("nook a", "1", "alias\nautostart\napi\n"),
         ("nook alias d", "2", "docs\n"),
         ("nook alias --caddy-socket /tmp/caddy.sock d", "4", "docs\n"),
         // Real subcommands are not `nook <name> run` shortcuts.

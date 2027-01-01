@@ -10,6 +10,7 @@ New to Nook? Follow [installation](installation.md), then [Caddy setup](caddy-se
 | [Installation](installation.md) | Installers, Cargo, updates, shell completion, file locations |
 | [Caddy setup](caddy-setup.md) | Caddyfile, Windows and Linux Admin API, trusting and exporting the local CA |
 | [Caddy in Docker](caddy-docker.md) | Running Caddy in a container, Docker Desktop, caddy-docker-proxy |
+| [Autostart](autostart.md) | Restoring routes after a reboot or a Caddy restart |
 
 ## Using Nook
 

@@ -141,3 +141,9 @@ nook ca export caddy-local-ca.pem --force   # overwrite an existing file
 
 Nook prints the SHA-256 fingerprint, refuses to overwrite by default and never installs the
 certificate. With Caddy in Docker, the CA stays stable as long as the `/data` volume is kept.
+
+## After a reboot
+
+Caddy keeps Nook's routes in memory: a reboot, restart or reload drops them until the next Nook
+command restores them. Run `nook autostart enable` once to restore them automatically; see
+[autostart](autostart.md).

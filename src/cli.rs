@@ -56,6 +56,8 @@ pub(crate) enum Command {
     Tunnel(TunnelArgs),
     /// Remove stale leases and reconcile routes.
     Prune,
+    /// Restore routes automatically after a reboot or a Caddy restart.
+    Autostart(crate::autostart::Args),
     /// Manage Caddy's local certificate authority.
     Ca(CaArgs),
     /// Create and inspect Nook's global configuration.
@@ -537,7 +539,7 @@ fn execute(
     };
     if !matches!(
         command,
-        Command::Completions(_) | Command::Update(_) | Command::Refresh(_)
+        Command::Completions(_) | Command::Update(_) | Command::Refresh(_) | Command::Autostart(_)
     ) {
         crate::update::warn_if_available(errors);
     }
@@ -568,7 +570,7 @@ fn execute(
         command => command,
     };
     let mut global = crate::config::load_global()?;
-    if let Some(socket) = caddy_socket {
+    if let Some(socket) = &caddy_socket {
         global.caddy_admin = format!("unix/{socket}");
     }
     let color = color_enabled(
@@ -578,6 +580,15 @@ fn execute(
     );
     if let Command::Compose(arguments) = command {
         return crate::compose::execute(arguments, &global, output, errors);
+    }
+    if let Command::Autostart(arguments) = command {
+        return crate::autostart::execute(
+            arguments,
+            &global,
+            caddy_socket.as_deref(),
+            output,
+            errors,
+        );
     }
     if !matches!(
         &command,
@@ -610,7 +621,7 @@ fn execute(
         Command::Mcp(_) | Command::Url(_) | Command::Doctor(_) => {
             unreachable!("observations handled before reconciliation")
         }
-        Command::Compose(_) => unreachable!("compose handled above"),
+        Command::Compose(_) | Command::Autostart(_) => unreachable!("handled above"),
         Command::Config(_) => unreachable!("configuration commands return before loading Caddy"),
         Command::Init(_) | Command::Completions(_) | Command::Update(_) | Command::Refresh(_) => {
             unreachable!("commands handled before global configuration return above")
@@ -2771,7 +2782,7 @@ fn prune_command(
     Ok(())
 }
 
-fn reconcile_before_command(
+pub(crate) fn reconcile_before_command(
     global: &crate::config::GlobalConfig,
     errors: &mut impl Write,
 ) -> crate::Result<()> {

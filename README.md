@@ -225,6 +225,7 @@ nook stop api       # stop a run
 nook status         # reconcile and check Caddy, routes and CA trust
 nook doctor         # inspect without changing anything
 nook prune          # clean up after crashes
+nook autostart enable  # restore routes after a reboot or a Caddy restart
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -235,7 +236,7 @@ nook prune          # clean up after crashes
 
 | Topic | Guide |
 | --- | --- |
-| Setup | [Installation](docs/installation.md) · [Caddy setup](docs/caddy-setup.md) · [Caddy in Docker](docs/caddy-docker.md) |
+| Setup | [Installation](docs/installation.md) · [Caddy setup](docs/caddy-setup.md) · [Caddy in Docker](docs/caddy-docker.md) · [Autostart](docs/autostart.md) |
 | Usage | [Running applications](docs/running-apps.md) · [Configuration](docs/configuration.md) · [Aliases](docs/aliases.md) · [Workspaces and worktrees](docs/workspaces.md) · [Docker Compose](docs/compose.md) |
 | Exposure | [LAN](docs/exposure/lan.md) · [Tailscale](docs/exposure/tailscale.md) · [Cloudflare](docs/exposure/cloudflare.md) · [ngrok](docs/exposure/ngrok.md) |
 | Troubleshooting | [Diagnostics and common errors](docs/diagnostics.md) |

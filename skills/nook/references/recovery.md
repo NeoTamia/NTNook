@@ -19,6 +19,7 @@ identifies runs. Both can reconcile shared state; they are not read-only probes.
 | URL announced but no HTTP | Check the actual bind/port, raw child command, logs, dependency startup, and application response. |
 | Runner member lacks its environment | Check wrapper participation, package cwd and runner env filtering. Do not remove the session marker to bypass a failure. |
 | Drift or pending cleanup | Restore dependency access, then use `nook prune` and inspect the result. |
+| Aliases or Compose URLs fail after a reboot or Caddy restart | Caddy dropped Nook's in-memory routes. `nook prune` restores them; suggest `nook autostart enable` to the user rather than installing it. |
 
 One app preserves its child exit status even when route cleanup is deferred.
 Native workspaces stop siblings on the first member exit; runners retain their

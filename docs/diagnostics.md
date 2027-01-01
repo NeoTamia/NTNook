@@ -10,6 +10,7 @@
 | `no selected Caddy HTTP server` | Add a `:80` listener before using `--no-tls` or `--lan`. |
 | `hostname ... foreign Caddy route` | Choose another name, or change that route outside Nook. |
 | `drift detected`, pending cleanup | Run `nook prune`. |
+| Aliases and Compose URLs fail after a reboot | Caddy restarted from its Caddyfile and dropped Nook's routes. Run `nook prune`, and `nook autostart enable` to restore them automatically. See [autostart](autostart.md). |
 | `local_ca not trusted` | Run the `caddy trust --address ...` command Nook prints. Nook never runs it. |
 | Readiness warning | Check that the application listens on `HOST` and `PORT`. The route and process stay active. |
 | Strict port occupied | Free the port, choose another one or drop `--strict-port`. |
