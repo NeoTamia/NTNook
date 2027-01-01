@@ -1224,6 +1224,8 @@ fn reconcile_observed(
                 endpoint.alias.id,
                 endpoint.alias.tls,
             ) {
+                // The old target still serves: retry the move next time.
+                endpoint.status = "route-pending".into();
                 warnings.push(e.to_string());
                 continue;
             }
@@ -1428,6 +1430,25 @@ mod tests {
             format!("http://127.0.0.1:{port}/")
         );
         assert_eq!(p.routes["web/http"].status, "ready");
+    }
+    #[test]
+    fn failed_retarget_stays_pending_on_the_old_target() {
+        let mut p = project();
+        let endpoint = p.routes.get_mut("web/http").unwrap();
+        endpoint.active = true;
+        endpoint.status = "ready".into();
+        endpoint.alias.target = "http://127.0.0.1:1/".into();
+        let c = container(&p, 4000);
+        let mut routes = Routes {
+            fail_remove: true,
+            ..Routes::default()
+        };
+        assert!(!reconcile_observed(&mut p, &mut routes, Ok(vec![c])).is_empty());
+        assert!(routes.ensured.is_empty());
+        let endpoint = &p.routes["web/http"];
+        assert_eq!(endpoint.status, "route-pending");
+        assert!(endpoint.active);
+        assert_eq!(endpoint.alias.target, "http://127.0.0.1:1/");
     }
     #[test]
     fn down_revalidates_the_registered_snapshot_after_locking() {

@@ -133,9 +133,7 @@ fn attempt(global: &crate::config::GlobalConfig) -> crate::Result<(Vec<u8>, Opti
     // systemd ignores path events while this service runs: a Caddy reload
     // after the routes were written would otherwise go unnoticed.
     let missing = match crate::cli::missing_routes(global) {
-        Ok(missing) => missing
-            .first()
-            .map(|hostname| Pending::new(format!("route {hostname} is missing in Caddy"))),
+        Ok(missing) => missing_pending(&registry, &missing),
         Err(error) => Some(Pending::new(error.to_string())),
     };
     Ok((warnings, missing.or(pending)))
@@ -185,6 +183,27 @@ fn restore_with(
         }
         sleep(RETRY_INTERVAL.min(wait - now));
     }
+}
+
+/// A missing route is a Caddy problem, unless Docker could not be observed for
+/// the Compose endpoint it belongs to: that one waits like its container.
+fn missing_pending(registry: &crate::state::Registry, missing: &[String]) -> Option<Pending> {
+    let unobserved: std::collections::BTreeSet<&str> = crate::compose::observations(registry)
+        .filter(|(_, endpoint)| endpoint.status == "unknown")
+        .map(|(_, endpoint)| endpoint.alias.hostname.as_str())
+        .collect();
+    let mut container = None;
+    for hostname in missing {
+        let reason = format!("route {hostname} is missing in Caddy");
+        if !unobserved.contains(hostname.as_str()) {
+            return Some(Pending::new(reason));
+        }
+        container.get_or_insert(Pending {
+            reason,
+            container: true,
+        });
+    }
+    container
 }
 
 /// What a later attempt could still change. A stopped container is settled: its
@@ -461,9 +480,16 @@ fn enable(
     for (name, contents) in &files {
         std::fs::write(directory.join(name), contents)?;
     }
+    // A TCP Admin API has nothing to watch: a watcher left by an earlier
+    // socket configuration is dropped, and put back as it was on failure.
+    let mut stopped_watcher = None;
     if files.len() == 1 {
-        // A TCP Admin API has nothing to watch; drop a watcher left by an
-        // earlier socket configuration.
+        if directory.join(PATH_UNIT).exists() {
+            stopped_watcher = Some((
+                unit_state("is-enabled", PATH_UNIT).as_deref() == Some("enabled"),
+                unit_state("is-active", PATH_UNIT).as_deref() == Some("active"),
+            ));
+        }
         let _ = systemctl(&["disable", "--now", PATH_UNIT]);
         remove_if_present(&directory.join(PATH_UNIT))?;
     }
@@ -493,6 +519,14 @@ fn enable(
             }
         }
         let _ = systemctl(&["daemon-reload"]);
+        if let Some((enabled, active)) = stopped_watcher {
+            if enabled {
+                let _ = systemctl(&["enable", PATH_UNIT]);
+            }
+            if active {
+                let _ = systemctl(&["start", PATH_UNIT]);
+            }
+        }
         return Err(error);
     }
     for (name, _) in &files {
@@ -544,11 +578,7 @@ fn status(output: &mut impl Write) -> crate::Result<()> {
             writeln!(output, "{name}\tnot installed")?;
             continue;
         }
-        let query = |verb: &str| {
-            capture(Command::new("systemctl").args(["--user", verb, name]))
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "unknown".into())
-        };
+        let query = |verb: &str| unit_state(verb, name).unwrap_or_else(|| "unknown".into());
         writeln!(
             output,
             "{name}\t{}\t{}\t{}",
@@ -558,6 +588,13 @@ fn status(output: &mut impl Write) -> crate::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// What `systemctl --user <verb>` says about a unit, such as `enabled` or `active`.
+#[cfg(unix)]
+fn unit_state(verb: &str, name: &str) -> Option<String> {
+    capture(Command::new("systemctl").args(["--user", verb, name]))
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(unix)]
@@ -808,6 +845,40 @@ mod tests {
                 "unix:///run/user/1000/docker.sock".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn a_missing_route_waits_like_its_unobserved_container() {
+        let model = serde_json::json!({"name":"app","services":{"web":{"ports":[{"target":8080}],"labels":{"re.neotamia.nook.route.http.port":"8080"}}}});
+        let mut routes = crate::compose_config::endpoints(&model, "app", None).unwrap();
+        let endpoint = routes.values_mut().next().unwrap();
+        endpoint.active = true;
+        endpoint.desired = true;
+        endpoint.status = "unknown".into();
+        let hostname = endpoint.alias.hostname.clone();
+        let mut registry = crate::state::Registry::default();
+        registry.compose_projects.insert(
+            "app".into(),
+            crate::compose::Project::for_tests("app", routes.clone()),
+        );
+        assert_eq!(missing_pending(&registry, &[]), None);
+        assert!(
+            missing_pending(&registry, std::slice::from_ref(&hostname))
+                .unwrap()
+                .container
+        );
+        // Any other missing route is a Caddy problem, even next to a container wait.
+        let other =
+            missing_pending(&registry, &[hostname.clone(), "docs.localhost".into()]).unwrap();
+        assert!(!other.container);
+        assert!(other.reason.contains("docs.localhost"));
+
+        routes.values_mut().next().unwrap().status = "ready".into();
+        registry.compose_projects.insert(
+            "app".into(),
+            crate::compose::Project::for_tests("app", routes),
+        );
+        assert!(!missing_pending(&registry, &[hostname]).unwrap().container);
     }
 
     #[test]
