@@ -119,6 +119,13 @@ fn main() {
     };
     let state = root.join("state/nook/state.json");
     fs::create_dir_all(state.parent().unwrap()).unwrap();
+    // Caddy ran on the engine that is gone: its Admin API does not answer.
+    fs::create_dir_all(root.join("config/nook")).unwrap();
+    fs::write(
+        root.join("config/nook/config.toml"),
+        "format_version = 1\ncaddy_admin = \"http://127.0.0.1:1\"\n",
+    )
+    .unwrap();
     fs::write(
         &state,
         json!({
@@ -131,8 +138,22 @@ fn main() {
                 "namespace": "old",
                 "host": host,
                 "engine": "reinstalled-engine",
-                "routes": {},
-                "services": []
+                "routes": {"web/http": {
+                    "service": "web",
+                    "port": 8080,
+                    "alias": {
+                        "id": uuid::Uuid::new_v4(),
+                        "hostname": "web.old.localhost",
+                        "target": "http://127.0.0.1:8080/",
+                        "scheme": "http",
+                        "tls": true,
+                        "preserve_host": false
+                    },
+                    "active": true,
+                    "desired": true,
+                    "status": "engine-changed"
+                }},
+                "services": ["web"]
             }}
         })
         .to_string(),
@@ -153,12 +174,14 @@ fn main() {
     // Docker may be stopped or uninstalled: forgetting never calls it.
     let _ = fs::remove_file(root.join("calls.jsonl"));
     let forgot = nook(&["compose", "down", "--forget"]);
+    let stderr = String::from_utf8_lossy(&forgot.stderr);
+    // The registration goes; the route removal waits for Caddy.
+    assert_eq!(forgot.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("left in Docker"), "{stderr}");
     assert!(
-        forgot.status.success(),
-        "{}",
-        String::from_utf8_lossy(&forgot.stderr)
+        stderr.contains("run `nook prune` once Caddy answers"),
+        "{stderr}"
     );
-    assert!(String::from_utf8_lossy(&forgot.stderr).contains("left in Docker"));
     let registry: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     assert!(
         registry["compose_projects"]

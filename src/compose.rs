@@ -1,7 +1,7 @@
 //! CLI-only Compose orchestration. The durable project owns routes, not the CLI PID.
 use crate::{
     compose_config::{self, Endpoint, IDENTITY, OWNER},
-    reconcile::{RouteBackend, RouteError},
+    reconcile::RouteBackend,
     state::{Registry, Store},
 };
 use clap::{Args as ClapArgs, Subcommand};
@@ -1170,14 +1170,20 @@ fn forget_project(
     errors: &mut impl Write,
 ) -> crate::Result<i32> {
     let _operations = store.lock_operations()?;
-    if !project.routes.is_empty() {
+    // Caddy may be down too, for example when it ran on the engine that is
+    // gone. The registration goes anyway: `nook prune` removes routes left
+    // without an owner, and Caddy drops them itself when it restarts.
+    let pending = if project.routes.is_empty() {
+        Vec::new()
+    } else {
         crate::cli::with_caddy_routes(
             global,
             project.routes.values().any(|e| e.alias.tls),
             project.routes.values().any(|e| !e.alias.tls),
-            |routes| withdraw_routes(project, routes).map_err(|e| invalid(e.to_string()).into()),
-        )?;
-    }
+            |routes| Ok(withdraw_routes(project, routes)),
+        )
+        .unwrap_or_else(|error| vec![error.to_string()])
+    };
     store.mutate(|r| {
         r.compose_projects.remove(&project.identity);
         Ok(())
@@ -1187,18 +1193,33 @@ fn forget_project(
         "forgot Compose project {}; its containers, networks and volumes are left in Docker",
         project.name
     )?;
-    Ok(0)
+    if pending.is_empty() {
+        return Ok(0);
+    }
+    writeln!(
+        errors,
+        "warning: route removal pending: {}; run `nook prune` once Caddy answers",
+        pending.join("; ")
+    )?;
+    Ok(1)
 }
 
-fn withdraw_routes(project: &Project, routes: &mut impl RouteBackend) -> Result<(), RouteError> {
-    for endpoint in project.routes.values() {
-        routes.remove_if_owned(
-            &endpoint.alias.hostname,
-            endpoint.alias.id,
-            endpoint.alias.tls,
-        )?;
-    }
-    Ok(())
+/// Tries every route, and returns what could not be removed.
+fn withdraw_routes(project: &Project, routes: &mut impl RouteBackend) -> Vec<String> {
+    project
+        .routes
+        .values()
+        .filter_map(|endpoint| {
+            routes
+                .remove_if_owned(
+                    &endpoint.alias.hostname,
+                    endpoint.alias.id,
+                    endpoint.alias.tls,
+                )
+                .err()
+                .map(|error| format!("{}: {error}", endpoint.alias.hostname))
+        })
+        .collect()
 }
 
 fn sync_project(
@@ -1401,7 +1422,7 @@ fn http_ready(target: &str, hostname: &str, preserve_host: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reconcile::RouteSpec;
+    use crate::reconcile::{RouteError, RouteSpec};
     use clap::Parser;
 
     fn project() -> Project {
@@ -1489,13 +1510,14 @@ mod tests {
         p.routes.insert("api/http".into(), second);
         let ids: Vec<_> = p.routes.values().map(|e| e.alias.id).collect();
         let mut routes = Routes::default();
-        withdraw_routes(&p, &mut routes).unwrap();
+        assert!(withdraw_routes(&p, &mut routes).is_empty());
         assert_eq!(routes.removed, ids);
+        // A failure does not stop the others from being tried.
         let mut failing = Routes {
             fail_remove: true,
             ..Routes::default()
         };
-        assert!(withdraw_routes(&p, &mut failing).is_err());
+        assert_eq!(withdraw_routes(&p, &mut failing).len(), 2);
     }
     #[test]
     fn changed_engine_marks_endpoints_without_touching_routes() {
