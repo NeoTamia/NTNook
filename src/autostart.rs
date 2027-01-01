@@ -211,15 +211,12 @@ fn settle(
             "warning: {}; its route comes back with the next reconciling command once it is ready",
             pending.reason
         )?,
-        Some(pending) => {
-            writeln!(
-                errors,
-                "error: Nook routes are not fully restored after {}s: {}",
-                wait.as_secs(),
-                pending.reason
-            )?;
-            return Ok(1);
-        }
+        Some(pending) => writeln!(
+            errors,
+            "error: Nook routes are not fully restored after {}s: {}",
+            wait.as_secs(),
+            pending.reason
+        )?,
         None => {}
     }
     if let Some(blocked) = blocked {
@@ -228,6 +225,9 @@ fn settle(
             "error: Nook routes are not fully restored: {}",
             blocked.reason
         )?;
+        return Ok(1);
+    }
+    if waiting.is_some_and(|pending| pending.kind != Kind::Container) {
         return Ok(1);
     }
     if waiting.is_some() {
@@ -265,13 +265,24 @@ fn missing_pending(registry: &crate::state::Registry, missing: &[String]) -> Opt
 /// What the registry still expects. A stopped container is settled: its route
 /// comes back with the next reconciling command once it runs again.
 fn pending_reason(registry: &crate::state::Registry) -> Vec<Pending> {
-    if let Some(operation) = registry.pending_operations.first() {
-        return vec![Pending::new(format!(
-            "recovery operation {} is pending",
-            operation.id
-        ))];
-    }
     let endpoints = || crate::compose::observations(registry).map(|(_, endpoint)| endpoint);
+    // Nook keeps ownership until the original engine is back, and never
+    // restores these routes on another engine.
+    let blocked = endpoints()
+        .find(|endpoint| endpoint.desired && endpoint.status == ENGINE_CHANGED)
+        .map(|endpoint| {
+            Pending::of(
+                Kind::Blocked,
+                format!(
+                    "Compose endpoint {} belongs to another Docker engine than the one that answers",
+                    endpoint.alias.hostname
+                ),
+            )
+        });
+    if let Some(operation) = registry.pending_operations.first() {
+        let pending = Pending::new(format!("recovery operation {} is pending", operation.id));
+        return std::iter::once(pending).chain(blocked).collect();
+    }
     let describe = |endpoint: &crate::compose_config::Endpoint| {
         format!(
             "Compose endpoint {} is {}",
@@ -286,7 +297,9 @@ fn pending_reason(registry: &crate::state::Registry) -> Vec<Pending> {
             "route-pending" | "removal-pending"
         )
     }) {
-        return vec![Pending::new(describe(endpoint))];
+        return std::iter::once(Pending::new(describe(endpoint)))
+            .chain(blocked)
+            .collect();
     }
     // Docker is unreachable, or a container is not ready yet.
     let container = endpoints()
@@ -295,19 +308,6 @@ fn pending_reason(registry: &crate::state::Registry) -> Vec<Pending> {
             _ => false,
         })
         .map(|endpoint| Pending::of(Kind::Container, describe(endpoint)));
-    // Nook keeps ownership until the original engine is back, and never
-    // restores these routes on another engine.
-    let blocked = endpoints()
-        .find(|endpoint| endpoint.desired && endpoint.status == ENGINE_CHANGED)
-        .map(|endpoint| {
-            Pending::of(
-                Kind::Blocked,
-                format!(
-                    "Compose endpoint {} belongs to another Docker engine than the one that answers",
-                    endpoint.alias.hostname
-                ),
-            )
-        });
     container.into_iter().chain(blocked).collect()
 }
 
@@ -573,17 +573,32 @@ fn enable(
             }
         }
         let _ = systemctl(&["daemon-reload"]);
+        // A watcher restarted above still watches the new socket.
+        if previous
+            .iter()
+            .any(|(name, contents)| *name == PATH_UNIT && contents.is_some())
+        {
+            let _ = systemctl(&["try-restart", PATH_UNIT]);
+        }
         return Err(error);
     }
-    if files.len() == 1 && directory.join(PATH_UNIT).exists() {
-        // A TCP Admin API has nothing to watch: drop a watcher left by an
-        // earlier socket configuration, once the new install works.
-        let _ = systemctl(&["disable", "--now", PATH_UNIT]);
-        remove_if_present(&directory.join(PATH_UNIT))?;
-        systemctl(&["daemon-reload"])?;
-    }
+    // A TCP Admin API has nothing to watch: drop a watcher left by an earlier
+    // socket configuration, once the new install works.
+    let stale_watcher = (files.len() == 1 && directory.join(PATH_UNIT).exists())
+        .then(|| -> crate::Result<()> {
+            systemctl(&["disable", "--now", PATH_UNIT])?;
+            remove_if_present(&directory.join(PATH_UNIT))?;
+            systemctl(&["daemon-reload"])
+        })
+        .and_then(Result::err);
     for (name, _) in &files {
         writeln!(output, "installed {}", directory.join(name).display())?;
+    }
+    if let Some(error) = stale_watcher {
+        writeln!(
+            output,
+            "warning: the earlier {PATH_UNIT} could not be removed ({error}); run `nook autostart disable`, then `enable` again"
+        )?;
     }
     if files.len() == 1 {
         writeln!(
@@ -1007,6 +1022,20 @@ mod tests {
             Kind::Blocked
         );
         assert_eq!(with_status(ENGINE_CHANGED, true, false), None);
+        // A pending route write does not hide a changed engine.
+        let mut both = routes.clone();
+        let mut second = both.values().next().unwrap().clone();
+        second.alias.hostname = "api.localhost".into();
+        second.status = "route-pending".into();
+        both.values_mut().next().unwrap().status = ENGINE_CHANGED.into();
+        both.insert("api/http".into(), second);
+        let mut registry = crate::state::Registry::default();
+        registry.compose_projects.insert(
+            "app".into(),
+            crate::compose::Project::for_tests("app", both),
+        );
+        let kinds: Vec<_> = pending_reason(&registry).iter().map(|p| p.kind).collect();
+        assert_eq!(kinds, [Kind::Caddy, Kind::Blocked]);
         assert_eq!(with_status("ready", true, true), None);
         assert_eq!(with_status("degraded", true, true), None);
     }
@@ -1174,6 +1203,35 @@ mod tests {
             errors.ends_with("error: Nook routes are not fully restored: engine changed\n"),
             "{errors}"
         );
+    }
+
+    #[test]
+    fn a_caddy_timeout_still_names_the_blocked_project() {
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        let code = restore_with(
+            Duration::ZERO,
+            || {
+                Ok((
+                    Vec::new(),
+                    vec![
+                        Pending::new("Caddy is down"),
+                        Pending::of(Kind::Blocked, "engine changed"),
+                    ],
+                ))
+            },
+            || Duration::ZERO,
+            |_| {},
+            &mut output,
+            &mut errors,
+        )
+        .unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(
+            String::from_utf8(errors).unwrap(),
+            "error: Nook routes are not fully restored after 0s: Caddy is down\n\
+             error: Nook routes are not fully restored: engine changed\n"
+        );
+        assert!(output.is_empty());
     }
 
     #[test]

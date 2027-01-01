@@ -206,12 +206,14 @@ impl CaddyHarness {
                 "( sport = :{} or sport = :{} )",
                 self.http_port, self.https_port
             );
-            let sudo = Command::new("sudo")
-                .args(["-n", "ss", "-ltnpH"])
-                .arg(&ports)
-                .output();
+            let sudo = cfg!(target_os = "linux").then(|| {
+                Command::new("sudo")
+                    .args(["-n", "ss", "-ltnpH"])
+                    .arg(&ports)
+                    .output()
+            });
             let output = match sudo {
-                Ok(output) if output.status.success() => Ok(output),
+                Some(Ok(output)) if output.status.success() => Ok(output),
                 _ => Command::new("ss").args(["-ltnpH"]).arg(&ports).output(),
             };
             if let Ok(output) = output {
