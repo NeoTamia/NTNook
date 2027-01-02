@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 mod api;
+mod autostart;
 mod caddy;
 mod cli;
 mod compose;

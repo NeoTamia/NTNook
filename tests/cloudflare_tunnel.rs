@@ -47,7 +47,7 @@ pathlib.Path(args[args.index('--pidfile')+1]).write_text(str(0 if mode=='wrong-p
 server.serve_forever()
 "#;
 const APP: &str = r#"import http.server,json,os,pathlib
-pathlib.Path('app-env.json').write_text(json.dumps(dict(os.environ)))
+pathlib.Path('app-env.json.tmp').write_text(json.dumps(dict(os.environ)));os.replace('app-env.json.tmp','app-env.json')
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   self.send_response(200);self.end_headers();self.wfile.write(json.dumps(dict(self.headers)).encode())
@@ -691,7 +691,7 @@ fn workspace_urls_exist_before_any_application_spawns() {
             .spawn()
             .unwrap(),
     );
-    until(|| root.join("web/app-env.json").exists());
+    until(|| root.join("web/app-env.json").exists() && root.join("api/app-env.json").exists());
     let web: Value =
         serde_json::from_slice(&fs::read(root.join("web/app-env.json")).unwrap()).unwrap();
     let api: Value =

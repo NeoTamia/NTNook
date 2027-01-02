@@ -4047,7 +4047,7 @@ finally:
         let port = reservation.port;
         assert!(TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).is_err());
         reservation.release();
-        assert!(TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).is_ok());
+        assert!(bind_released(port).is_ok());
     }
 
     #[test]
@@ -4568,7 +4568,7 @@ sys.exit(3)
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
         prepared.release_port();
         prepared.release_port();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let listener = bind_released(port).unwrap();
         drop(listener);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -4941,8 +4941,7 @@ sys.exit(3)
         let mut routes = Routes::default();
         let mut running =
             start_run_with_hook(&config, &store, &mut routes, &mut LocalOnly, |port| {
-                *stolen.borrow_mut() =
-                    Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+                *stolen.borrow_mut() = Some(bind_released(port).unwrap());
             })
             .unwrap();
         let outcome = running.finish(&store, &mut routes).unwrap();
@@ -5192,6 +5191,24 @@ sys.exit(3)
             bind_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
             ignored_local_config: None,
             framework: crate::framework::FrameworkChoice::Disabled,
+        }
+    }
+
+    /// Binds a loopback port a test just released. A process that another test
+    /// spawns in parallel holds a copy of every open socket between fork and
+    /// exec, so the port can stay taken for a moment.
+    fn bind_released(port: u16) -> std::io::Result<TcpListener> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AddrInUse
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result,
+            }
         }
     }
 

@@ -107,6 +107,23 @@ pub(crate) struct Project {
     services: BTreeSet<String>,
 }
 
+#[cfg(test)]
+impl Project {
+    pub(crate) fn for_tests(name: &str, routes: BTreeMap<String, Endpoint>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            identity: "identity".into(),
+            root: "/project".into(),
+            name: name.into(),
+            namespace: name.into(),
+            host: "unix:///docker.sock".into(),
+            engine: "engine".into(),
+            services: routes.values().map(|e| e.service.clone()).collect(),
+            routes,
+        }
+    }
+}
+
 pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
@@ -1120,6 +1137,10 @@ pub(crate) fn reconcile(registry: &mut Registry, routes: &mut impl RouteBackend)
         .collect()
 }
 
+/// Status of the endpoints of a project whose Docker engine is not the one
+/// that answers now.
+pub(crate) const ENGINE_CHANGED: &str = "engine-changed";
+
 fn reconcile_one(project: &mut Project, routes: &mut impl RouteBackend) -> Vec<String> {
     if project.routes.is_empty() {
         return Vec::new();
@@ -1127,13 +1148,25 @@ fn reconcile_one(project: &mut Project, routes: &mut impl RouteBackend) -> Vec<S
     let docker = Docker {
         host: project.host.clone(),
     };
-    let observation = (|| -> crate::Result<Vec<Value>> {
-        if docker.engine()? != project.engine {
-            return Err(invalid("Docker engine identity changed").into());
+    let observation = match docker.engine() {
+        Ok(engine) if engine != project.engine => {
+            return engine_changed(project);
         }
-        docker.observe_containers(project)
-    })();
+        Ok(_) => docker.observe_containers(project),
+        Err(error) => Err(error),
+    };
     reconcile_observed(project, routes, observation)
+}
+
+/// Like an unreachable engine, the routes are left as they are.
+fn engine_changed(project: &mut Project) -> Vec<String> {
+    for endpoint in project.routes.values_mut() {
+        endpoint.status = ENGINE_CHANGED.into();
+    }
+    vec![format!(
+        "Compose {} observation pending: Docker engine identity changed",
+        project.name
+    )]
 }
 
 fn reconcile_observed(
@@ -1207,6 +1240,8 @@ fn reconcile_observed(
                 endpoint.alias.id,
                 endpoint.alias.tls,
             ) {
+                // The old target still serves: retry the move next time.
+                endpoint.status = "route-pending".into();
                 warnings.push(e.to_string());
                 continue;
             }
@@ -1344,6 +1379,15 @@ mod tests {
         assert!(check_container(&c, &p).is_err());
     }
     #[test]
+    fn changed_engine_marks_endpoints_without_touching_routes() {
+        let mut p = project();
+        p.routes.get_mut("web/http").unwrap().active = true;
+        let warnings = engine_changed(&mut p);
+        assert!(warnings[0].contains("engine identity changed"));
+        assert!(p.routes["web/http"].active);
+        assert_eq!(p.routes["web/http"].status, ENGINE_CHANGED);
+    }
+    #[test]
     fn uncertain_engine_never_deletes_or_restores_an_alias() {
         let mut p = project();
         p.routes.get_mut("web/http").unwrap().active = true;
@@ -1411,6 +1455,25 @@ mod tests {
             format!("http://127.0.0.1:{port}/")
         );
         assert_eq!(p.routes["web/http"].status, "ready");
+    }
+    #[test]
+    fn failed_retarget_stays_pending_on_the_old_target() {
+        let mut p = project();
+        let endpoint = p.routes.get_mut("web/http").unwrap();
+        endpoint.active = true;
+        endpoint.status = "ready".into();
+        endpoint.alias.target = "http://127.0.0.1:1/".into();
+        let c = container(&p, 4000);
+        let mut routes = Routes {
+            fail_remove: true,
+            ..Routes::default()
+        };
+        assert!(!reconcile_observed(&mut p, &mut routes, Ok(vec![c])).is_empty());
+        assert!(routes.ensured.is_empty());
+        let endpoint = &p.routes["web/http"];
+        assert_eq!(endpoint.status, "route-pending");
+        assert!(endpoint.active);
+        assert_eq!(endpoint.alias.target, "http://127.0.0.1:1/");
     }
     #[test]
     fn down_revalidates_the_registered_snapshot_after_locking() {

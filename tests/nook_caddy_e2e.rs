@@ -72,6 +72,7 @@ fn real_nook_routes_alias_and_run_through_caddy_https() {
 }}
 
 https://localhost:443 {{
+	bind 127.0.0.1
 	tls internal
 	@foreign host {foreign_host}
 	handle @foreign {{
@@ -529,7 +530,7 @@ https://localhost:443 {{
     harness.reload_sites(
         "http://one.localhost:80 {\n bind 127.0.0.1\n respond 404\n}\n\
          http://two.localhost:80 {\n bind 127.0.0.2\n respond 404\n}\n\
-         https://localhost:443 {\n tls internal\n respond 404\n}",
+         https://localhost:443 {\n bind 127.0.0.1\n tls internal\n respond 404\n}",
     );
     assert_success(&nook(
         &config_home,
