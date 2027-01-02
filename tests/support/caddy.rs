@@ -15,7 +15,24 @@ pub(crate) struct CaddyHarness {
     admin: AdminAddress,
     http_port: u16,
     https_port: u16,
+    /// The HTTPS site listens on 127.0.0.1 only. A CI runner can hold port 443
+    /// on another loopback address (GitHub's `outbound-proxy` on
+    /// 127.0.0.2:443), which makes a wildcard bind fail. HTTP stays on every
+    /// interface, as LAN mode requires.
+    loopback: bool,
     child: Child,
+}
+
+fn global_options(admin: &AdminAddress) -> String {
+    format!(
+        "{{\n\tadmin \"{}\"\n\tauto_https disable_redirects\n\tskip_install_trust\n}}\n",
+        admin.caddy_address()
+    )
+}
+
+/// The directive that keeps an HTTPS site on loopback, if needed.
+fn https_bind(loopback: bool) -> &'static str {
+    if loopback { "\tbind 127.0.0.1\n" } else { "" }
 }
 
 enum AdminAddress {
@@ -41,11 +58,11 @@ impl AdminAddress {
 
 impl CaddyHarness {
     pub(crate) fn start() -> Self {
-        Self::start_with_ports(available_port(), available_port(), false, false)
+        Self::start_with_ports(available_port(), available_port(), false, false, false)
     }
 
     pub(crate) fn start_on_standard_ports() -> Self {
-        Self::start_with_ports(80, 443, true, true)
+        Self::start_with_ports(80, 443, true, true, true)
     }
 
     fn start_with_ports(
@@ -53,6 +70,7 @@ impl CaddyHarness {
         https_port: u16,
         trust_test_certificate: bool,
         unix_admin: bool,
+        loopback: bool,
     ) -> Self {
         assert_supported_version();
         let root = std::env::temp_dir().join(format!(
@@ -76,8 +94,9 @@ impl CaddyHarness {
         fs::write(
             &config,
             format!(
-                "{{\n\tadmin \"{}\"\n\tauto_https disable_redirects\n\tskip_install_trust\n}}\n\nhttp://localhost:{http_port} {{\n\trespond \"http-ok\"\n}}\n\nhttps://localhost:{https_port} {{\n\ttls internal\n\trespond \"https-ok\"\n}}\n",
-                admin.caddy_address()
+                "{}\nhttp://localhost:{http_port} {{\n\trespond \"http-ok\"\n}}\n\nhttps://localhost:{https_port} {{\n{}\ttls internal\n\trespond \"https-ok\"\n}}\n",
+                global_options(&admin),
+                https_bind(loopback)
             ),
         )
         .unwrap();
@@ -101,10 +120,15 @@ impl CaddyHarness {
             admin,
             http_port,
             https_port,
+            loopback,
             child,
         };
         harness.wait_until_ready();
         harness
+    }
+
+    fn global_options(&self) -> String {
+        global_options(&self.admin)
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -156,8 +180,8 @@ impl CaddyHarness {
         fs::write(
             &self.config,
             format!(
-                "{{\n\tadmin \"{}\"\n\tauto_https disable_redirects\n\tskip_install_trust\n}}\n\nhttp://localhost:{} {{\n{directives}\n}}\n\nhttps://localhost:{} {{\n\ttls internal\n\trespond \"https-ok\"\n}}\n",
-                self.admin.caddy_address(), self.http_port, self.https_port
+                "{}\nhttp://localhost:{} {{\n{directives}\n}}\n\nhttps://localhost:{} {{\n{}\ttls internal\n\trespond \"https-ok\"\n}}\n",
+                self.global_options(), self.http_port, self.https_port, https_bind(self.loopback)
             ),
         )
         .unwrap();
@@ -167,10 +191,7 @@ impl CaddyHarness {
     pub(crate) fn reload_sites(&self, sites: &str) {
         fs::write(
             &self.config,
-            format!(
-                "{{\n\tadmin \"{}\"\n\tauto_https disable_redirects\n\tskip_install_trust\n}}\n\n{sites}\n",
-                self.admin.caddy_address()
-            ),
+            format!("{}\n{sites}\n", self.global_options()),
         )
         .unwrap();
         self.reload_current();
@@ -198,7 +219,34 @@ impl CaddyHarness {
             thread::sleep(Duration::from_millis(25));
         }
         let log = fs::read_to_string(self.root.join("stderr.log")).unwrap_or_default();
-        panic!("isolated Caddy did not start:\n{log}");
+        let mut listeners = String::new();
+        if log.contains("address already in use") {
+            // Name what holds the port. Without root, `ss` hides the process of
+            // another user's socket, so try passwordless sudo first (CI runners).
+            let ports = format!(
+                "( sport = :{} or sport = :{} )",
+                self.http_port, self.https_port
+            );
+            let sudo = cfg!(target_os = "linux").then(|| {
+                Command::new("sudo")
+                    .args(["-n", "ss", "-ltnpH"])
+                    .arg(&ports)
+                    .output()
+            });
+            let output = match sudo {
+                Some(Ok(output)) if output.status.success() => Ok(output),
+                _ => Command::new("ss").args(["-ltnpH"]).arg(&ports).output(),
+            };
+            if let Ok(output) = output {
+                listeners = format!(
+                    "\nlisteners on ports {} and {}:\n{}",
+                    self.http_port,
+                    self.https_port,
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            }
+        }
+        panic!("isolated Caddy did not start:\n{log}{listeners}");
     }
 }
 

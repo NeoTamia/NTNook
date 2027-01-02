@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.16.0](https://github.com/NeoTamia/NTNook/compare/v0.15.0...v0.16.0) (2027-01-02)
+
+
+### ✨ Features
+
+* **autostart:** Restore routes after a reboot or a Caddy restart ([b62e7b8](https://github.com/NeoTamia/NTNook/commit/b62e7b8caed5d3c6b48e980bc8539af183c95fde))
+* **compose:** Let down --forget release a project whose engine is gone ([adfe315](https://github.com/NeoTamia/NTNook/commit/adfe315c7d79db02da2a7d30e787f00a5cae38b3))
+
+
+### 🐛 Bug Fixes
+
+* **autostart:** Address review findings ([884473d](https://github.com/NeoTamia/NTNook/commit/884473dc6073bbab3b4dbbb7d1d474b38ed47d49))
+* **autostart:** Address the second review ([408d3c6](https://github.com/NeoTamia/NTNook/commit/408d3c6430ca587f22ae1b3a21d6adcf34b62632))
+* **autostart:** Address the third review ([4c0da79](https://github.com/NeoTamia/NTNook/commit/4c0da795fc4bf216cc16341484ec8cc99eb2f180))
+* **autostart:** Describe when the socket watcher fires and keep unreadable units ([3d70c2e](https://github.com/NeoTamia/NTNook/commit/3d70c2e48dc889f15dfa9c064d5853fc56c7d199))
+* **autostart:** Drop a stale watcher only after a working enable ([5456043](https://github.com/NeoTamia/NTNook/commit/545604335678ecc8457b3eebed0d4821bdfffc70))
+* **autostart:** Fail at once when a Compose project's Docker engine changed ([83b3ab8](https://github.com/NeoTamia/NTNook/commit/83b3ab8d922f66bcbe6bd58eb2004ce83f95cd55))
+* **autostart:** Keep a changed Docker engine from hiding behind other waits ([8428c39](https://github.com/NeoTamia/NTNook/commit/8428c39f74f1d6421595c4c677dd28411817a0aa))
+* **autostart:** Keep the watcher alive and settle on unreachable Docker ([27e94fe](https://github.com/NeoTamia/NTNook/commit/27e94fed9d54271e1af28585b682c24e925fff2d))
+* **autostart:** Never wait on stopped Compose endpoints while Docker is down ([a47a64f](https://github.com/NeoTamia/NTNook/commit/a47a64fda4cc57d8aa1603cbdd7d661979d89f08))
+* **autostart:** Print the warnings of every attempt once ([320a3ba](https://github.com/NeoTamia/NTNook/commit/320a3ba4e7c3a4ccb39bc07a69a83ec1773b7010))
+* **autostart:** Restart the restored watcher and hide Docker consoles ([cb00db6](https://github.com/NeoTamia/NTNook/commit/cb00db65d358608991889146811dc6658bb072f2))
+* **autostart:** Roll back failed unit writes and replace a running restore ([ed6de6a](https://github.com/NeoTamia/NTNook/commit/ed6de6ad055ca10b39bb19c031eaa98aaa8be6b3))
+* **autostart:** Wait on unobserved Compose routes and keep failed retargets pending ([a4c6e65](https://github.com/NeoTamia/NTNook/commit/a4c6e65558bc1461f3fca6473a12da64a959c3a5))
+* **caddy:** Skip Caddy writes when managed routes are unchanged ([0a95d1b](https://github.com/NeoTamia/NTNook/commit/0a95d1bd1bc742e65dfbbae20ec944dce139d2bb))
+* **compose:** Forget a project even when Caddy does not answer ([6d455cd](https://github.com/NeoTamia/NTNook/commit/6d455cd86027985c7348cc694faef8d7a906c6e4))
+* **compose:** Forget a project without asking Docker ([b2de938](https://github.com/NeoTamia/NTNook/commit/b2de938f9df2f66789d5e11bb71c4c3bc9743a4e))
+* **compose:** Name the Docker context too in the host mismatch error ([e4c5372](https://github.com/NeoTamia/NTNook/commit/e4c5372274aa6be3c8780b7791bcf3530ff26a0e))
+* **compose:** Suggest --forget only when the engine changed ([795e92d](https://github.com/NeoTamia/NTNook/commit/795e92d841efcc4af46bb2bdd7013b63eec72129))
+
+
+### 📚 Documentation
+
+* **autostart:** Name the Windows log path under XDG_STATE_HOME ([d8e9ad4](https://github.com/NeoTamia/NTNook/commit/d8e9ad4ad8b6d1b939601d61479436d9f868f663))
+* **autostart:** Say which changed-engine endpoints fail the hook ([6f59b6f](https://github.com/NeoTamia/NTNook/commit/6f59b6f5b01b23003b52ab2679958cfff401d1fa))
+
+
+### 🧪 Tests
+
+* Fix flaky port tests and explain CI startup failures ([ec05929](https://github.com/NeoTamia/NTNook/commit/ec0592996416d2b961a282c35cec70da4553eec3))
+* Keep the test Caddy's HTTPS site on 127.0.0.1 ([3d762b4](https://github.com/NeoTamia/NTNook/commit/3d762b4ec9c73c8c364a5e569f06620c79a3f330))
+* Write the fake app environment atomically ([42551c8](https://github.com/NeoTamia/NTNook/commit/42551c8196b91d1a66a18b8a3f6d23ae5c67bf80))
+
+
+### 🔧 Build System
+
+* **deps:** Refresh the Cargo.lock entries left stale by two Renovate merges ([f0ee53b](https://github.com/NeoTamia/NTNook/commit/f0ee53b62f18c4b1ba20bccd531370f10467720d))
+* **deps:** Update rust crate jsonschema to v0.68.0 ([#118](https://github.com/NeoTamia/NTNook/issues/118)) ([4db2418](https://github.com/NeoTamia/NTNook/commit/4db24187b91b23450b557ab67416ba7c070778b6))
+* **deps:** Update rust crate serde_json to v1.0.158 ([#136](https://github.com/NeoTamia/NTNook/issues/136)) ([16c3d27](https://github.com/NeoTamia/NTNook/commit/16c3d27d01b36baa0161b2bd8704839e0a774a4f))
+* **deps:** Update rust crate uuid to v1.30.1 ([#138](https://github.com/NeoTamia/NTNook/issues/138)) ([a0f46fd](https://github.com/NeoTamia/NTNook/commit/a0f46fdc96f1886e7705a1e48cb39ce080ad5eb6))
+
 ## [0.15.0](https://github.com/NeoTamia/NTNook/compare/v0.14.1...v0.15.0) (2026-12-29)
 
 
