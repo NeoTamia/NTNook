@@ -581,9 +581,16 @@ pub(crate) fn execute(
             routes: BTreeMap::new(),
             services: BTreeSet::new(),
         });
-    if project.host != docker.host || project.engine != engine {
+    if project.host != docker.host {
+        return Err(invalid(format!(
+            "Compose project {} is registered on Docker host {}; refusing to reuse registered ownership; run with that DOCKER_HOST",
+            project.name, project.host
+        ))
+        .into());
+    }
+    if project.engine != engine {
         return Err(invalid(
-            "Docker engine changed; refusing to reuse registered ownership; `nook compose down --forget` releases Nook's routes without touching Docker",
+            "Docker engine changed; refusing to reuse registered ownership; if the original engine is gone, `nook compose down --forget` releases Nook's routes without touching Docker",
         )
         .into());
     }
@@ -1151,13 +1158,6 @@ fn forget_registered(
         }
     };
     let _lock = project_lock(store, &project)?;
-    // Another command may have changed or removed it before the lock.
-    let project = store
-        .load()?
-        .compose_projects
-        .get(&project)
-        .cloned()
-        .ok_or_else(|| invalid("Compose project is no longer registered"))?;
     forget_project(store, &project, global, errors)
 }
 
@@ -1165,11 +1165,18 @@ fn forget_registered(
 /// Docker alone.
 fn forget_project(
     store: &Store,
-    project: &Project,
+    identity: &str,
     global: &crate::config::GlobalConfig,
     errors: &mut impl Write,
 ) -> crate::Result<i32> {
     let _operations = store.lock_operations()?;
+    // Another command may have changed or removed it before the locks.
+    let project = &store
+        .load()?
+        .compose_projects
+        .get(identity)
+        .cloned()
+        .ok_or_else(|| invalid("Compose project is no longer registered"))?;
     // Caddy may be down too, for example when it ran on the engine that is
     // gone. The registration goes anyway: `nook prune` removes routes left
     // without an owner, and Caddy drops them itself when it restarts.
