@@ -30,8 +30,9 @@ It exits as soon as nothing is left. If the wait ends first, it fails, except wh
 waiting on Docker or a container: it then reports those Compose endpoints and exits successfully, and
 their routes come back with the next reconciling command once they are ready. A stopped container
 does not keep it waiting at all. When the Docker engine that answers is not the one a Compose
-project was started on, it fails once nothing else is left to wait for: Nook keeps that project's
-routes for the original engine.
+project was started on, and that project had a route served and not stopped, it fails once nothing
+else is left to wait for: Nook keeps that project's routes for the original engine. If that engine is gone for good, `nook compose down --forget` in the
+project releases them.
 
 ## Linux
 

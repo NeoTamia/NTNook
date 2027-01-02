@@ -167,6 +167,13 @@ or resume a destructive teardown. Retry `compose down` explicitly to finish one.
 When Caddy is unavailable, down still stops owned containers and leaves route
 cleanup pending. When Docker is unavailable or its engine identity changed,
 Nook preserves ownership evidence instead of assuming the stack disappeared.
+If the original engine is gone for good (Docker reinstalled or reset), run
+`nook compose down --forget` from the registered root: it withdraws the project's
+Nook routes and registration, and never calls Docker (it works with Docker
+stopped or uninstalled), so its containers, networks and volumes stay where
+they are. When Caddy does not answer either, the registration still goes and
+the command exits 1: run `nook prune` once Caddy answers to remove the routes
+left behind.
 
 `doctor`, MCP reads, and `list/status --read-only --json` only observe recorded
 Compose intent and Caddy configuration. They never invoke Docker, reconcile routes,
