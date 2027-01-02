@@ -583,8 +583,8 @@ pub(crate) fn execute(
         });
     if project.host != docker.host {
         return Err(invalid(format!(
-            "Compose project {} is registered on Docker host {}; refusing to reuse registered ownership; run with that DOCKER_HOST",
-            project.name, project.host
+            "Compose project {} is registered on Docker host {}, not {}; refusing to reuse registered ownership; point Docker at that host (DOCKER_HOST or the Docker context)",
+            project.name, project.host, docker.host
         ))
         .into());
     }
