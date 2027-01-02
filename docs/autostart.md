@@ -41,7 +41,7 @@ and enables them:
 | Unit | Role |
 | --- | --- |
 | `nook-autostart.service` | Runs `nook autostart run` when your user session starts. |
-| `nook-autostart.path` | With a Unix Admin socket only: runs the service again when Caddy recreates the socket, which it does on every restart or reload. |
+| `nook-autostart.path` | With a Unix Admin socket only: runs the service again when the socket changes. Caddy updates it when it starts and on every config change, so the service also runs after Nook's own route changes (`nook run`, `stop`, `alias set`, `compose up`). A change made while the service runs does not start it again. |
 
 With a TCP Admin API, only the login hook is installed: run `nook prune` after restarting Caddy.
 

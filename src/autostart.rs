@@ -479,7 +479,8 @@ fn render_units(
                  Description=Restore Nook routes when Caddy restarts\n\
                  \n\
                  [Path]\n\
-                 # Caddy recreates its Admin socket when it restarts or reloads its config.\n\
+                 # Caddy touches its Admin socket when it starts and on each config change,\n\
+                 # Nook's own route writes included. Runs while the service is active are dropped.\n\
                  PathChanged={}\n\
                  Unit={SERVICE}\n\
                  \n\
@@ -539,10 +540,14 @@ fn enable(
     }
     std::fs::create_dir_all(&directory)?;
     // Kept so a failed enable puts back a working earlier install.
-    let previous: Vec<_> = [SERVICE, PATH_UNIT]
+    let previous = [SERVICE, PATH_UNIT]
         .into_iter()
-        .map(|name| (name, std::fs::read(directory.join(name)).ok()))
-        .collect();
+        .map(|name| match std::fs::read(directory.join(name)) {
+            Ok(contents) => Ok((name, Some(contents))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((name, None)),
+            Err(e) => Err(e),
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
     let activated = (|| -> crate::Result<()> {
         for (name, contents) in &files {
             std::fs::write(directory.join(name), contents)?;
