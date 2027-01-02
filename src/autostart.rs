@@ -67,7 +67,9 @@ pub(crate) fn execute(
         Action::Status => status(output).map(|()| 0),
         Action::Run { wait, detach } => {
             if detach {
-                let mut log = detach_to_log()?;
+                let Some(mut log) = detach_to_log()? else {
+                    return Ok(0);
+                };
                 let result = restore(
                     global,
                     Duration::from_secs(wait),
@@ -578,12 +580,12 @@ fn enable(
             }
         }
         let _ = systemctl(&["daemon-reload"]);
-        // A watcher restarted above still watches the new socket.
+        // Started again even if it stopped: it watches the restored socket.
         if previous
             .iter()
             .any(|(name, contents)| *name == PATH_UNIT && contents.is_some())
         {
-            let _ = systemctl(&["try-restart", PATH_UNIT]);
+            let _ = systemctl(&["restart", PATH_UNIT]);
         }
         return Err(error);
     }
@@ -671,7 +673,7 @@ fn unit_state(verb: &str, name: &str) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn detach_to_log() -> crate::Result<std::fs::File> {
+fn detach_to_log() -> crate::Result<Option<std::fs::File>> {
     Err(io::Error::other("--detach is only used on Windows").into())
 }
 
@@ -791,17 +793,33 @@ fn log_path() -> crate::Result<PathBuf> {
     Ok(crate::state::state_path()?.with_file_name("autostart.log"))
 }
 
-/// The Run key starts a console program in a new window: leave it at once and
-/// keep the last run's output in a file instead.
 #[cfg(windows)]
-#[allow(unsafe_code)]
-fn detach_to_log() -> crate::Result<std::fs::File> {
-    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+const DETACHED_ENV: &str = "NOOK_AUTOSTART_DETACHED";
+
+/// The Run key starts a console program in a new window. The first process
+/// starts the same command again with a hidden console and returns `None`.
+/// The relaunched one keeps that console, so Docker and the other programs it
+/// starts share it instead of each opening a window, and it logs the run to a
+/// file.
+#[cfg(windows)]
+fn detach_to_log() -> crate::Result<Option<std::fs::File>> {
+    use std::os::windows::process::CommandExt;
+    if std::env::var_os(DETACHED_ENV).is_none() {
+        Command::new(executable()?)
+            .args(std::env::args_os().skip(1))
+            .env(DETACHED_ENV, "1")
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        return Ok(None);
+    }
     let path = log_path()?;
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)?;
     }
-    Ok(std::fs::File::create(path)?)
+    Ok(Some(std::fs::File::create(path)?))
 }
 
 #[cfg(test)]
